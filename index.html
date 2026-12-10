@@ -3,21 +3,45 @@
 <head>
 <meta charset="utf-8">
 <title>Monk Monk</title>
+<link rel="icon" href="data:,">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
   html,body{margin:0;height:100%;overflow:hidden;background:#87ceeb;font-family:system-ui,sans-serif}
   #ui{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);text-align:center;background:#000a;color:#fff;padding:24px 32px;border-radius:16px;max-width:90vw}
-  #enter{font-size:20px;padding:12px 28px;border:0;border-radius:10px;background:#4caf50;color:#fff;cursor:pointer}
-  #enter:disabled{background:#777;cursor:default}
+  .btn{font-size:18px;padding:12px 24px;margin:4px;border:0;border-radius:10px;background:#4caf50;color:#fff;cursor:pointer}
+  .btn:disabled{background:#777;cursor:default}
+  #pc{background:#3f7fd0}
   p{margin:8px 0;font-size:14px}
+  #net{position:fixed;left:10px;top:10px;background:#000a;color:#fff;padding:6px 12px;border-radius:8px;font-size:14px}
+  #hint{position:fixed;left:50%;bottom:12%;transform:translateX(-50%);background:#000a;color:#fff;padding:8px 16px;border-radius:8px;display:none}
+  #tip{position:fixed;left:10px;bottom:10px;background:#000a;color:#fff;padding:6px 12px;border-radius:8px;font-size:13px;display:none;max-width:70vw}
+  #codeBox{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);text-align:center;background:#0d1b2a;color:#fff;padding:20px 28px;border-radius:16px;display:none;max-width:90vw}
+  #codeIn{font-size:28px;width:9em;text-align:center;letter-spacing:4px;margin:8px 0;padding:6px;border-radius:8px;border:0}
 </style>
 </head>
 <body>
 <div id="ui">
   <h2>Monk Monk</h2>
-  <p>Drücke deine Hände (Kugeln) gegen Boden, Wände und Blöcke und schwinge die Arme, um dich abzustoßen.<br>Lass los, um mit deinem Schwung zu fliegen.</p>
-  <button id="enter" disabled>Prüfe VR…</button>
+  <p>VR: Drücke deine Hände gegen Boden, Wände und Blöcke und schwinge die Arme, um dich abzustoßen. Lass los, um mit Schwung zu fliegen.</p>
+  <p>PC: WASD laufen · Shift rennen · Leertaste springen · Maus oder Pfeiltasten drehen · Esc gibt die Maus frei</p>
+  <button id="enter" class="btn" disabled>Prüfe VR…</button>
+  <button id="pc" class="btn">Am PC spielen</button>
+  <p>Nach der Auswahl wirst du automatisch mit einer öffentlichen Lobby verbunden. Am Computer auf der Map (PC: Taste E, VR: Tasten mit der Hand drücken) kannst du private Räume per Code betreten.</p>
   <p id="msg"></p>
+</div>
+<div id="net">Nicht verbunden</div>
+<div id="hint">E: Computer benutzen</div>
+<div id="tip"></div>
+<div id="codeBox">
+  <h3>MONK-NET Computer</h3>
+  <p id="codeInfo"></p>
+  <input id="codeIn" inputmode="numeric" maxlength="8" placeholder="Code (4–8 Ziffern)" autocomplete="off">
+  <div>
+    <button id="cJoin" class="btn">Beitreten</button>
+    <button id="cNew" class="btn">Neuer Raum</button>
+    <button id="cPub" class="btn">Öffentlich</button>
+    <button id="cClose" class="btn">Schließen</button>
+  </div>
 </div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 <script>
@@ -68,79 +92,146 @@ const START = new THREE.Vector3(0, 0, 8);
 rig.position.copy(START);
 
 const camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.05, 200);
+camera.rotation.order = 'YXZ';
 camera.position.set(0, 1.6, 0);
 rig.add(camera);
 
-const R = 0.08; // Hand-Radius
+const R = 0.08;                 // Hand-Radius (Kollision)
+const SHOW_HAND_BALLS = false;  // true = blaue/rote Kugeln an den Händen anzeigen
 const hands = [0, 1].map(i => {
   const grip = renderer.xr.getControllerGrip(i);
+  const hand = {grip, prev: new THREE.Vector3(), tracked: false, side: i ? 1 : -1}; // side: -1 links, +1 rechts
   const ball = new THREE.Mesh(new THREE.SphereGeometry(R, 24, 16), new THREE.MeshLambertMaterial({color: i ? 0xff4444 : 0x4477ff}));
+  ball.visible = SHOW_HAND_BALLS;
   grip.add(ball);
   grip.addEventListener('connected', e => {
-    const h = e.data && e.data.handedness;
-    ball.material.color.set(h === 'left' ? 0x4477ff : h === 'right' ? 0xff4444 : ball.material.color.getHex());
+    const hd = e.data && e.data.handedness;
+    if (hd === 'left') hand.side = -1; else if (hd === 'right') hand.side = 1;
+    ball.material.color.set(hand.side < 0 ? 0x4477ff : 0xff4444);
   });
   rig.add(grip);
-  return {grip, prev: new THREE.Vector3(), tracked: false};
+  return hand;
 });
 
-// ---------- Player-Modell (selbst gebaute Low-Poly-Gorilla) ----------
+// ---------- Player-Modell (Low-Poly-Gorilla, Arme folgen den Händen) ----------
 const MODEL_HEAD_Y = 0.61; // Höhe der Kopfmitte im Modell (Meter)
 const MODEL_BACK = 0.28;   // Modell hinter die Augen schieben, damit die Kamera nicht im Kopf steckt
+const L1 = 0.34, L2 = 0.34; // Länge Oberarm / Unterarm
+const _up = new THREE.Vector3(0, 1, 0);
+const _d = new THREE.Vector3(), _e = new THREE.Vector3(), _p = new THREE.Vector3(), _h = new THREE.Vector3(), _g = new THREE.Vector3(), _t = new THREE.Vector3();
 const mats = {};
-const mat = c => mats[c] || (mats[c] = new THREE.MeshLambertMaterial({color: c, flatShading: true}));
+const mat = c => mats[c] || (mats[c] = new THREE.MeshPhongMaterial({color: c, flatShading: true, shininess: 0}));
 function blob(parent, c, r, x, y, z, sx = 1, sy = 1, sz = 1, seg = 7) {
   const m = new THREE.Mesh(new THREE.SphereGeometry(r, seg, Math.max(4, seg - 2)), mat(c));
   m.position.set(x, y, z); m.scale.set(sx, sy, sz); parent.add(m);
+  return m;
 }
-function limb(parent, c, a, b, r) {
-  const A = new THREE.Vector3(...a), B = new THREE.Vector3(...b), dir = B.clone().sub(A);
-  const m = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.85, r, dir.length(), 7), mat(c));
-  m.position.copy(A).add(B).multiplyScalar(0.5);
-  m.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize());
+function limb(parent, c, r) { // Zylinder mit Länge 1, wird in setLimb gestreckt
+  const m = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.85, r, 1, 7), mat(c));
   parent.add(m);
+  return m;
 }
-function makeGorilla() { // schaut nach -Z, Füße/Hände bei y = 0
+function setLimb(m, A, B) {
+  _d.subVectors(B, A);
+  const len = Math.max(_d.length(), 1e-4);
+  m.position.copy(A).add(B).multiplyScalar(0.5);
+  m.scale.set(1, len, 1);
+  m.quaternion.setFromUnitVectors(_up, _d.divideScalar(len));
+}
+// Zwei-Knochen-IK: Schulter S -> Ziel (Hand), Ellbogen zeigt nach außen/hinten
+function poseArm(arm, target) {
+  _h.subVectors(target, arm.S);
+  let d = _h.length();
+  if (d < 0.1) { _h.set(0, -1, 0); d = 0.1; } else _h.divideScalar(d);
+  d = Math.min(d, L1 + L2 - 0.01);
+  const a = (L1 * L1 - L2 * L2 + d * d) / (2 * d);
+  const h = Math.sqrt(Math.max(0, L1 * L1 - a * a));
+  _p.set(arm.side * 0.8, -0.2, 0.5);
+  _p.addScaledVector(_h, -_p.dot(_h)).normalize();
+  _e.copy(arm.S).addScaledVector(_h, a).addScaledVector(_p, h);   // Ellbogen
+  _g.copy(arm.S).addScaledVector(_h, d);                           // Hand
+  setLimb(arm.upper, arm.S, _e);
+  setLimb(arm.lower, _e, _g);
+  arm.elbow.position.copy(_e);
+  arm.hand.position.copy(_g);
+}
+const REST = s => new THREE.Vector3(s * 0.45, 0.04, -0.12); // Ruhepose (Hände unten)
+function makeGorilla(fur = 0x2b2535) { // schaut nach -Z, Füße/Hände bei y = 0
   const g = new THREE.Group();
-  const DARK = 0x2b2535, GREY = 0xa39ca9, BLACK = 0x0b0b10, WHITE = 0xffffff;
-  blob(g, DARK, 0.15, 0, 0.61, 0, 1, 1.05, 1, 8);              // Kopf
-  blob(g, GREY, 0.12, 0, 0.59, -0.1, 0.85, 0.9, 0.55, 8);      // Gesichtsfläche
-  blob(g, BLACK, 0.012, 0, 0.585, -0.17, 1.6, 1, 1, 5);        // Nase
-  blob(g, DARK, 0.2, 0, 0.38, 0.02, 0.9, 1, 0.7, 8);           // Torso
-  blob(g, GREY, 0.13, 0, 0.4, -0.085, 0.9, 1.1, 0.4, 7);       // Brustfläche
+  const DARK = fur, GREY = 0xa39ca9, BLACK = 0x0b0b10, WHITE = 0xffffff;
+  const head = new THREE.Group();            // Kopf dreht/neigt sich mit deinem Blick
+  head.position.set(0, MODEL_HEAD_Y, 0);
+  g.add(head);
+  blob(head, DARK, 0.15, 0, 0, 0, 1, 1.05, 1, 8);               // Kopf
+  blob(head, GREY, 0.12, 0, -0.02, -0.1, 0.85, 0.9, 0.55, 8);   // Gesichtsfläche
+  blob(head, BLACK, 0.012, 0, -0.025, -0.17, 1.6, 1, 1, 5);     // Nase
+  blob(g, DARK, 0.2, 0, 0.38, 0.02, 0.9, 1, 0.7, 8);            // Torso
+  blob(g, GREY, 0.13, 0, 0.4, -0.085, 0.9, 1.1, 0.4, 7);        // Brustfläche
+  const arms = [];
   for (const s of [-1, 1]) {
-    blob(g, BLACK, 0.04, s * 0.052, 0.63, -0.165);              // Augen
-    blob(g, WHITE, 0.012, s * 0.045, 0.642, -0.2, 1, 1, 1, 5);  // Glanzpunkte
-    blob(g, GREY, 0.055, s * 0.15, 0.62, 0, 0.35, 1, 1, 6);     // Ohren
-    const sh = [s * 0.17, 0.5, 0], el = [s * 0.36, 0.27, -0.03], ha = [s * 0.45, 0.06, -0.06];
-    blob(g, DARK, 0.1, ...sh);                                  // Schulter
-    limb(g, DARK, sh, el, 0.085);                               // Oberarm
-    blob(g, DARK, 0.075, ...el);                                // Ellbogen
-    limb(g, DARK, el, ha, 0.07);                                // Unterarm
-    blob(g, DARK, 0.075, s * 0.46, 0.04, -0.09, 0.9, 0.5, 1.5, 6); // Hand
+    blob(head, BLACK, 0.04, s * 0.052, 0.02, -0.165);               // Augen
+    blob(head, WHITE, 0.012, s * 0.045, 0.032, -0.2, 1, 1, 1, 5);   // Glanzpunkte
+    blob(head, GREY, 0.055, s * 0.15, 0.01, 0, 0.35, 1, 1, 6);      // Ohren
+    const S = new THREE.Vector3(s * 0.17, 0.5, 0);
+    blob(g, DARK, 0.1, S.x, S.y, S.z);                              // Schulter
+    arms.push({
+      side: s, S,
+      upper: limb(g, DARK, 0.085), lower: limb(g, DARK, 0.07),
+      elbow: blob(g, DARK, 0.075, 0, 0, 0),
+      hand: blob(g, DARK, R, 0, 0, 0, 1, 0.8, 1.2, 6)
+    });
   }
+  g.userData = {head, arms};
+  arms.forEach(a => poseArm(a, REST(a.side)));
   return g;
 }
 
-const playerModel = makeGorilla();  // eigenes Modell folgt deinem Kopf
-rig.add(playerModel);
+const playerModel = makeGorilla();  // eigenes Modell folgt deinem Kopf und deinen Händen
+scene.add(playerModel);
 const statue = makeGorilla();       // Statue am Start zum Anschauen
 statue.position.set(0, 0.5, 4);
 statue.scale.setScalar(1.5);
 statue.rotation.y = Math.PI;
 scene.add(statue);
 const eul = new THREE.Euler(0, 0, 0, 'YXZ');
+const _hd = new THREE.Vector3(), _wl = new THREE.Vector3(), _wr = new THREE.Vector3();
 
+// Stellt ein Modell anhand von Kopfposition, Kopfdrehung und Hand-Weltpositionen (oder null) ein
+function applyPose(m, head, ex, ey, ez, back, hl, hr) {
+  m.position.set(head.x + Math.sin(ey) * back, head.y - MODEL_HEAD_Y, head.z + Math.cos(ey) * back);
+  m.rotation.y = ey;
+  m.userData.head.rotation.set(THREE.MathUtils.clamp(ex, -1.2, 1.2), 0, THREE.MathUtils.clamp(ez, -0.8, 0.8));
+  for (const a of m.userData.arms) {
+    const w = a.side < 0 ? hl : hr;
+    if (w) {
+      _t.set(w.x - m.position.x, w.y - m.position.y, w.z - m.position.z).applyAxisAngle(_up, -ey); // Hand in Modell-Koordinaten
+      poseArm(a, _t);
+    } else poseArm(a, REST(a.side));
+  }
+}
 function updateModel() {
   eul.setFromQuaternion(camera.quaternion, 'YXZ');
-  playerModel.position.set(
-    camera.position.x + Math.sin(eul.y) * MODEL_BACK,
-    camera.position.y - MODEL_HEAD_Y,
-    camera.position.z + Math.cos(eul.y) * MODEL_BACK);
-  playerModel.rotation.y = eul.y;
+  _hd.copy(camera.position).add(rig.position);
+  let hl = null, hr = null;
+  for (const h of hands) {
+    if (!h.grip.visible) continue;
+    if (h.side < 0) hl = _wl.copy(h.grip.position).add(rig.position);
+    else hr = _wr.copy(h.grip.position).add(rig.position);
+  }
+  applyPose(playerModel, _hd, eul.x, eul.y, eul.z, MODEL_BACK, hl, hr);
+}
+function makeLabel(text) { // Namensschild über dem Kopf
+  const c = document.createElement('canvas'); c.width = 256; c.height = 64;
+  const x = c.getContext('2d');
+  x.fillStyle = 'rgba(0,0,0,0.55)'; x.fillRect(0, 8, 256, 48);
+  x.fillStyle = '#fff'; x.font = 'bold 30px system-ui, sans-serif'; x.textAlign = 'center';
+  x.fillText(text, 128, 44);
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial({map: new THREE.CanvasTexture(c), transparent: true}));
+  sp.scale.set(0.5, 0.125, 1); sp.position.set(0, 0.95, 0);
+  return sp;
 }
 
-// ---------- Movement ----------
+// ---------- Movement (VR: Arme drücken gegen die Welt) ----------
 const GRAVITY = 9.8, MAX_SPEED = 12;
 const vel = new THREE.Vector3();
 let samples = [], wasTouching = false;
@@ -172,8 +263,8 @@ function hit(center, rad, out) {
   return found ? best : 0;
 }
 
-// Körper-Hitbox: Kugeln von Kopf abwärts (Kopf, Brust, Bauch, Beine)
-const BODY_R = 0.2, BODY_OFFSETS = [0, -0.4, -0.8, -1.2];
+// Körper-Hitbox: Kugeln von Kopf bis Fuß (Boden = Kamerahöhe - 1,6 m)
+const BODY_R = 0.2, BODY_OFFSETS = [0, -0.45, -0.9, -1.4];
 const bodyPos = new THREE.Vector3(), bodyN = new THREE.Vector3();
 let grounded = false;
 function resolveBody() {
@@ -194,6 +285,10 @@ function resolveBody() {
     }
     if (!pushed) break;
   }
+}
+
+function respawnCheck() {
+  if (rig.position.y < -20) { rig.position.copy(START); vel.set(0, 0, 0); }
 }
 
 function update(dt) {
@@ -244,42 +339,18 @@ function update(dt) {
 
   resolveBody();
   if (grounded && !touching) { const f = Math.max(0, 1 - 8 * dt); vel.x *= f; vel.z *= f; }
-
-  if (rig.position.y < -20) { rig.position.copy(START); vel.set(0, 0, 0); }
+  respawnCheck();
 }
 
-// ---------- VR-Start ----------
-const btn = document.getElementById('enter'), msg = document.getElementById('msg'), ui = document.getElementById('ui');
-async function setup() {
-  if (!navigator.xr || !(await navigator.xr.isSessionSupported('immersive-vr').catch(() => false))) {
-    btn.textContent = 'VR nicht verfügbar';
-    msg.textContent = 'Öffne diese Datei im Browser deines VR-Headsets (z. B. Quest-Browser) über https oder localhost.';
-    return;
-  }
-  btn.textContent = 'In VR starten';
-  btn.disabled = false;
-  btn.onclick = async () => {
-    const session = await navigator.xr.requestSession('immersive-vr', {optionalFeatures: ['local-floor']});
-    session.addEventListener('end', () => { ui.style.display = 'block'; });
-    await renderer.xr.setSession(session);
-    ui.style.display = 'none';
-  };
-}
-setup();
-
-let last = performance.now();
-renderer.setAnimationLoop(() => {
-  const now = performance.now();
-  if (renderer.xr.isPresenting) update((now - last) / 1000);
-  updateModel();
-  last = now;
-  renderer.render(scene, camera);
+// ---------- Steuerung am PC (WASD + Maus) ----------
+let desktop = false, yaw = 0, pitch = 0;
+const keys = {};
+let codeOpen = false;
+addEventListener('keydown', e => {
+  if (codeOpen) { if (e.code === 'Escape') closeCode(); return; }
+  keys[e.code] = true;
+  if (desktop && (e.code === 'Space' || e.code.startsWith('Arrow'))) e.preventDefault();
+  if (desktop && e.code === 'KeyE' && nearTerminal()) openCode();
 });
-addEventListener('resize', () => {
-  camera.aspect = innerWidth / innerHeight;
-  camera.updateProjectionMatrix();
-  renderer.setSize(innerWidth, innerHeight);
-});
-</script>
-</body>
-</html>
+addEventListener('keyup', e => { keys[e.code] = false; });
+// Umsehen:
