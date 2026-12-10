@@ -83,7 +83,6 @@ addBox(10, 2.5, 14, 2, 5, 2, 0x6bbf8e);
 addBox(-18, 2.5, -6, 8, 0.5, 8, 0xcccc55);                // Schwebende Plattformen
 addBox(18, 4, -6, 6, 0.5, 6, 0xcccc55);
 addBox(0, 5.5, -26, 10, 0.5, 6, 0xcccc55);
-addBox(0, 0.25, 4, 1.4, 0.5, 1.4, 0x555555);              // Sockel für die Statue
 
 // ---------- Spieler ----------
 const rig = new THREE.Group();
@@ -188,11 +187,6 @@ function makeGorilla(fur = 0x2b2535) { // schaut nach -Z, Füße/Hände bei y = 
 
 const playerModel = makeGorilla();  // eigenes Modell folgt deinem Kopf und deinen Händen
 scene.add(playerModel);
-const statue = makeGorilla();       // Statue am Start zum Anschauen
-statue.position.set(0, 0.5, 4);
-statue.scale.setScalar(1.5);
-statue.rotation.y = Math.PI;
-scene.add(statue);
 const eul = new THREE.Euler(0, 0, 0, 'YXZ');
 const _hd = new THREE.Vector3(), _wl = new THREE.Vector3(), _wr = new THREE.Vector3();
 
@@ -353,4 +347,98 @@ addEventListener('keydown', e => {
   if (desktop && e.code === 'KeyE' && nearTerminal()) openCode();
 });
 addEventListener('keyup', e => { keys[e.code] = false; });
-// Umsehen:
+// Umsehen: mit gesperrter Maus (normal) oder, falls der Browser das nicht erlaubt, mit gedrückter linker Maustaste
+let dragging = false;
+renderer.domElement.addEventListener('mousedown', e => { if (desktop && !codeOpen && e.button === 0) dragging = true; });
+addEventListener('mouseup', () => { dragging = false; });
+addEventListener('mousemove', e => {
+  if (!desktop || codeOpen) return;
+  if (document.pointerLockElement !== renderer.domElement && !dragging) return;
+  yaw -= e.movementX * 0.0022;
+  pitch = THREE.MathUtils.clamp(pitch - e.movementY * 0.0022, -1.5, 1.5);
+});
+function updateDesktop(dt) {
+  dt = Math.min(dt, 0.05);
+  if (!codeOpen) { // Pfeiltasten drehen ebenfalls
+    yaw += ((keys.ArrowLeft ? 1 : 0) - (keys.ArrowRight ? 1 : 0)) * 2 * dt;
+    pitch = THREE.MathUtils.clamp(pitch + ((keys.ArrowUp ? 1 : 0) - (keys.ArrowDown ? 1 : 0)) * 1.5 * dt, -1.5, 1.5);
+  }
+  camera.rotation.set(pitch, yaw, 0);
+  const f = codeOpen ? 0 : (keys.KeyW ? 1 : 0) - (keys.KeyS ? 1 : 0), r = codeOpen ? 0 : (keys.KeyD ? 1 : 0) - (keys.KeyA ? 1 : 0);
+  const sp = (keys.ShiftLeft || keys.ShiftRight) ? 9 : 5;
+  let tx = -Math.sin(yaw) * f + Math.cos(yaw) * r, tz = -Math.cos(yaw) * f - Math.sin(yaw) * r;
+  const len = Math.hypot(tx, tz);
+  if (len > 0) { tx = tx / len * sp; tz = tz / len * sp; }
+  const k = Math.min(1, 10 * dt);
+  vel.x += (tx - vel.x) * k;
+  vel.z += (tz - vel.z) * k;
+  vel.y -= GRAVITY * dt;
+  if (keys.Space && grounded && !codeOpen) vel.y = 5.5;
+  rig.position.addScaledVector(vel, dt);
+  resolveBody();
+  respawnCheck();
+}
+let lockFailed = false;
+function showTip() {
+  tipEl.textContent = 'Maus-Sperre nicht möglich: Zum Umsehen die linke Maustaste gedrückt halten und ziehen (oder Pfeiltasten).';
+  tipEl.style.display = 'block';
+}
+function lockMouse() {
+  if (lockFailed) { showTip(); return; }
+  const r = renderer.domElement.requestPointerLock();
+  if (r && r.catch) r.catch(() => {});
+  setTimeout(() => { // hat die Sperre nicht geklappt?
+    if (desktop && !codeOpen && !document.pointerLockElement && ui.style.display === 'none') showTip();
+  }, 700);
+}
+document.addEventListener('pointerlockerror', () => { lockFailed = true; if (desktop && !codeOpen) showTip(); });
+
+// ---------- Computer auf der Map (private Räume per Code) ----------
+const netEl = document.getElementById('net'), hintEl = document.getElementById('hint'), tipEl = document.getElementById('tip');
+const codeBox = document.getElementById('codeBox'), codeIn = document.getElementById('codeIn'), codeInfo = document.getElementById('codeInfo');
+let typed = '', panelMsg = '', roomLabel = 'Nicht verbunden';
+const BTN = [];
+const panelCanvas = document.createElement('canvas');
+panelCanvas.width = panelCanvas.height = 512;
+const panelCtx = panelCanvas.getContext('2d');
+const panelTex = new THREE.CanvasTexture(panelCanvas);
+addBox(6.5, 0.375, 3, 0.8, 0.75, 1.8, 0x5a4a3a);                  // Schreibtisch
+const panel = new THREE.Group();                                   // Bildschirm + Tastenfeld (schaut nach -X)
+panel.position.set(6.3, 1.35, 3);
+panel.rotation.y = -Math.PI / 2;
+scene.add(panel);
+panel.add(new THREE.Mesh(new THREE.PlaneGeometry(1.2, 1.2), new THREE.MeshBasicMaterial({map: panelTex})));
+const frame = new THREE.Mesh(new THREE.BoxGeometry(1.28, 1.28, 0.06), new THREE.MeshLambertMaterial({color: 0x222222}));
+frame.position.z = -0.04;
+panel.add(frame);
+panel.updateMatrixWorld(true);
+
+function addBtn(label, x, y, w, h, color, fn) { BTN.push({label, x, y, w, h, color, fn, flash: 0}); }
+['1','2','3','4','5','6','7','8','9','C','0','<'].forEach((d, i) =>
+  addBtn(d, 20 + (i % 3) * 110, 190 + Math.floor(i / 3) * 78, 100, 68, d === 'C' ? '#b33' : d === '<' ? '#b73' : '#445', () => typeKey(d)));
+addBtn('BEITRETEN', 360, 190, 132, 68, '#2a8a3a', () => joinCode(typed));
+addBtn('NEUER RAUM', 360, 268, 132, 68, '#2a64b0', () => newRoom());
+addBtn('ÖFFENTLICH', 360, 346, 132, 68, '#c07a20', () => joinPublic());
+
+function drawPanel() {
+  const c = panelCtx, now = performance.now();
+  c.fillStyle = '#0d1b2a'; c.fillRect(0, 0, 512, 512);
+  c.textAlign = 'left';
+  c.fillStyle = '#7fd0ff'; c.font = 'bold 36px system-ui, sans-serif'; c.fillText('MONK-NET', 20, 46);
+  c.fillStyle = '#fff'; c.font = '24px system-ui, sans-serif'; c.fillText(roomLabel + ' · ' + (remotes.size + 1) + ' Spieler', 20, 84);
+  c.fillStyle = '#9f9'; c.font = 'bold 44px monospace'; c.fillText('Code: ' + typed + '_', 20, 140);
+  c.fillStyle = '#fc6'; c.font = '20px system-ui, sans-serif'; c.fillText(panelMsg, 20, 172);
+  c.textAlign = 'center';
+  for (const b of BTN) {
+    const on = now - b.flash < 250;
+    c.fillStyle = on ? '#fff' : b.color; c.fillRect(b.x, b.y, b.w, b.h);
+    c.fillStyle = on ? '#000' : '#fff';
+    c.font = 'bold ' + (b.label.length > 2 ? 22 : 34) + 'px system-ui, sans-serif';
+    c.fillText(b.label, b.x + b.w / 2, b.y + b.h / 2 + 9);
+  }
+  panelTex.needsUpdate = true;
+}
+function refreshInfo() {
+  const txt = roomLabel + ' · ' + (remotes.size + 1) + ' Spieler';
+  netEl.textContent = txt;
+  codeInfo.textContent = txt + (panelMsg ? ' — ' + panelMsg : '');
