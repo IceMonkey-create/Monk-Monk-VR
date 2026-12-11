@@ -59,38 +59,126 @@ const sun = new THREE.DirectionalLight(0xffffff, 0.6);
 sun.position.set(10, 20, 5);
 scene.add(sun);
 
-// ---------- Map ----------
-const solids = []; // AABBs
-function addBox(x, y, z, w, h, d, color) {
+// ---------- Map: Spawn-Hub -> Tunnel -> Forest ----------
+const solids = []; // AABBs (Kollision)
+function addSolid(x, y, z, w, h, d) {
+  solids.push(new THREE.Box3(new THREE.Vector3(x-w/2, y-h/2, z-d/2), new THREE.Vector3(x+w/2, y+h/2, z+d/2)));
+}
+function addBox(x, y, z, w, h, d, color) { // sichtbar + solide
   const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), new THREE.MeshLambertMaterial({color}));
   mesh.position.set(x, y, z);
   scene.add(mesh);
-  solids.push(new THREE.Box3(new THREE.Vector3(x-w/2, y-h/2, z-d/2), new THREE.Vector3(x+w/2, y+h/2, z+d/2)));
+  addSolid(x, y, z, w, h, d);
 }
-addBox(0, -0.5, 0, 60, 1, 60, 0x4a8f3c);                  // Boden
-addBox(0, 3, -30.5, 61, 6, 1, 0x888888);                  // Außenwände
-addBox(0, 3, 30.5, 61, 6, 1, 0x888888);
-addBox(-30.5, 3, 0, 1, 6, 61, 0x888888);
-addBox(30.5, 3, 0, 1, 6, 61, 0x888888);
-addBox(0, 0.5, -8, 6, 1, 6, 0xb5651d);                    // Treppe
-addBox(0, 1.0, -12, 6, 2, 6, 0xc27a2c);
-addBox(0, 1.5, -16, 6, 3, 6, 0xd68f3c);
-addBox(0, 2.0, -20, 6, 4, 6, 0xe8a24d);
-addBox(-10, 2, 6, 2, 4, 2, 0x8e6bbf);                     // Säulen
-addBox(10, 3, 6, 2, 6, 2, 0x6b8ebf);
-addBox(-10, 1.5, 14, 2, 3, 2, 0xbf6b8e);
-addBox(10, 2.5, 14, 2, 5, 2, 0x6bbf8e);
-addBox(-18, 2.5, -6, 8, 0.5, 8, 0xcccc55);                // Schwebende Plattformen
-addBox(18, 4, -6, 6, 0.5, 6, 0xcccc55);
-addBox(0, 5.5, -26, 10, 0.5, 6, 0xcccc55);
+function makeSign(text, w, h, x, y, z, ry) {
+  const c = document.createElement('canvas'); c.width = 512; c.height = 128;
+  const g = c.getContext('2d');
+  g.fillStyle = '#1f4d1f'; g.fillRect(0, 0, 512, 128);
+  g.strokeStyle = '#fff'; g.lineWidth = 6; g.strokeRect(6, 6, 500, 116);
+  g.fillStyle = '#fff'; g.font = 'bold 70px system-ui, sans-serif'; g.textAlign = 'center'; g.fillText(text, 256, 90);
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({map: new THREE.CanvasTexture(c)}));
+  m.position.set(x, y, z); m.rotation.y = ry;
+  scene.add(m);
+}
+const STONE = 0x9a968f, DARKSTONE = 0x6f6c66, CRATE = 0xb08a50, WALL = 0x5a5a52;
+
+// Spawn-Hub (15 x 15 m, geschlossene Halle mit Dach): Computer für die Lobbys steht an der Ostwand (Schreibtisch weiter unten)
+const HUB_H = 7;                               // Höhe der Spawn-Halle bis zum Dach (vorher 5 m)
+const hy = HUB_H / 2;
+addBox(0, -0.5, 0, 15, 1, 15, 0x8f897d);       // Boden
+addBox(0, hy, 7.5, 16, HUB_H, 1, STONE);       // Südwand
+addBox(-7.5, hy, 0, 1, HUB_H, 14, STONE);      // Westwand
+addBox(7.5, hy, 0, 1, HUB_H, 14, STONE);       // Ostwand
+addBox(-5, hy, -7.5, 6, HUB_H, 1, STONE);      // Nordwand links vom Tunneleingang
+addBox(5, hy, -7.5, 6, HUB_H, 1, STONE);       // Nordwand rechts vom Tunneleingang
+addBox(0, 3.5 + (HUB_H - 3.5) / 2, -7.5, 4, HUB_H - 3.5, 1, STONE);  // über dem Tunneleingang bis zum Dach
+addSolid(0, HUB_H + 0.25, 0, 16, 0.5, 16);                             // Dach (geschlossene Halle)
+const roof = new THREE.Mesh(new THREE.BoxGeometry(16, 0.5, 16), new THREE.MeshBasicMaterial({color: 0x6e6c68})); // unbeleuchtet, damit die Decke nicht schwarz wirkt
+roof.position.set(0, HUB_H + 0.25, 0);
+scene.add(roof);
+for (const lx of [-3.5, 3.5]) for (const lz of [-2.5, 2.5]) { // Deckenlampen (nur Optik)
+  const lamp = new THREE.Mesh(new THREE.BoxGeometry(2.5, 0.08, 0.8), new THREE.MeshBasicMaterial({color: 0xfff4d0}));
+  lamp.position.set(lx, HUB_H - 0.06, lz);
+  scene.add(lamp);
+}
+makeSign('FOREST', 3.6, 1, 0, 4.8, -6.95, 0);
+addBox(-3, 0.3, 0, 1.2, 0.6, 1.2, CRATE);      // kleine Kletterhilfen
+addBox(-5.5, 1.5, -3, 1.2, 3, 1.2, DARKSTONE);
+addBox(4, 0.5, -3, 2.5, 1, 2.5, CRATE);
+
+// Tunnel zum Forest (4 m breit, 3,5 m hoch, 15 m lang)
+addBox(0, -0.5, -15.25, 6, 1, 15.5, 0x6b645a);
+addBox(-2.5, 1.75, -15.5, 1, 3.5, 15, DARKSTONE);
+addBox(2.5, 1.75, -15.5, 1, 3.5, 15, DARKSTONE);
+addBox(0, 3.75, -15.5, 6, 0.5, 15, DARKSTONE);
+
+// Forest (90 x 85 m): Waldboden, Begrenzung, Bäume, Felsen, Baumstämme, Baumhäuser, Hügel
+addBox(0, -0.5, -65.5, 90, 1, 85, 0x3f7a35);
+// Begrenzungswände: stoßen nur aneinander, überlappen sich nicht (sonst flackern die Flächen)
+addBox(-45.5, 4.5, -65.5, 1, 9, 87, WALL);     // West
+addBox(45.5, 4.5, -65.5, 1, 9, 87, WALL);      // Ost
+addBox(0, 4.5, -108.5, 90, 9, 1, WALL);        // Nord
+addBox(-24, 4.5, -22.5, 42, 9, 1, WALL);       // Süd links vom Tunnel (endet an der Tunnelwand)
+addBox(24, 4.5, -22.5, 42, 9, 1, WALL);        // Süd rechts vom Tunnel
+
+function rng(seed) { // feste Zufallszahlen, damit alle Spieler denselben Wald sehen
+  return () => {
+    seed = seed + 0x6D2B79F5 | 0;
+    let t = Math.imul(seed ^ seed >>> 15, 1 | seed);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+const rand = rng(1337);
+const LEAF = [0x2f6b2a, 0x3a7d32, 0x276024, 0x4a8a3c];
+const trees = [];
+for (let i = 0, tries = 0; i < 80 && tries < 4000; tries++) {
+  const x = -42 + rand() * 84, z = -104 + rand() * 78;
+  if (Math.abs(x) < 8 && z > -38) continue;                        // Bereich am Tunnelausgang frei lassen
+  if (trees.some(t => Math.hypot(t.x - x, t.z - z) < 5)) continue;
+  trees.push({x, z, h: 5 + rand() * 4, col: LEAF[Math.floor(rand() * LEAF.length)]});
+  i++;
+}
+const trunks = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.4, 0.5, 1, 7), new THREE.MeshLambertMaterial({color: 0x6b4a2b}), trees.length);
+const crowns1 = new THREE.InstancedMesh(new THREE.ConeGeometry(1, 1, 8), new THREE.MeshLambertMaterial({color: 0xffffff}), trees.length);
+const crowns2 = new THREE.InstancedMesh(new THREE.ConeGeometry(1, 1, 8), new THREE.MeshLambertMaterial({color: 0xffffff}), trees.length);
+const dummy = new THREE.Object3D(), leafColor = new THREE.Color();
+function setInst(mesh, i, x, y, z, sx, sy, sz) {
+  dummy.position.set(x, y, z); dummy.scale.set(sx, sy, sz); dummy.updateMatrix();
+  mesh.setMatrixAt(i, dummy.matrix);
+}
+trees.forEach((t, i) => {
+  setInst(trunks, i, t.x, t.h / 2, t.z, 1, t.h, 1);
+  setInst(crowns1, i, t.x, t.h - 1.0, t.z, 2.4, 3.2, 2.4);
+  setInst(crowns2, i, t.x, t.h + 1.0, t.z, 1.7, 2.8, 1.7);
+  leafColor.setHex(t.col); crowns1.setColorAt(i, leafColor); crowns2.setColorAt(i, leafColor);
+  addSolid(t.x, t.h / 2, t.z, 0.9, t.h, 0.9);                       // Stamm
+  addSolid(t.x, t.h - 1.0, t.z, 2.4, 2.4, 2.4);                     // Krone (zum Festhalten)
+});
+[trunks, crowns1, crowns2].forEach(m => { m.frustumCulled = false; scene.add(m); });
+for (let i = 0; i < 12; i++) { // Felsen
+  const sz = 1 + rand() * 1.6;
+  addBox(-40 + rand() * 80, sz * 0.4, -100 + rand() * 70, sz * 1.4, sz * 0.8, sz * 1.1, 0x7d7f80);
+}
+for (let i = 0; i < 8; i++) { // umgefallene Baumstämme
+  const len = 3 + rand() * 2, alongX = rand() < 0.5;
+  addBox(-40 + rand() * 80, 0.3, -100 + rand() * 70, alongX ? len : 0.6, 0.6, alongX ? 0.6 : len, 0x7a5230);
+}
+[[-20, 4.5, -55], [18, 6, -75], [-8, 3.5, -90], [30, 5, -40]].forEach(([x, y, z]) => { // Baumhäuser
+  addBox(x, y, z, 5, 0.4, 5, 0x8a6a40);
+  addBox(x, y / 2, z, 0.8, y, 0.8, 0x6b4a2b);
+});
+addBox(28, 0.75, -62, 10, 1.5, 10, 0x4a8a3c);   // Hügel
+addBox(28, 2.25, -62, 6, 1.5, 6, 0x4a8a3c);
+addBox(-30, 0.75, -85, 12, 1.5, 8, 0x4a8a3c);
 
 // ---------- Spieler ----------
 const rig = new THREE.Group();
 scene.add(rig);
-const START = new THREE.Vector3(0, 0, 8);
+const START = new THREE.Vector3(0, 0, 4);   // Spawn im Hub, Blick Richtung Tunnel
 rig.position.copy(START);
 
-const camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.05, 200);
+const camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.1, 200);
 camera.rotation.order = 'YXZ';
 camera.position.set(0, 1.6, 0);
 rig.add(camera);
@@ -409,7 +497,7 @@ panel.rotation.y = -Math.PI / 2;
 scene.add(panel);
 panel.add(new THREE.Mesh(new THREE.PlaneGeometry(1.2, 1.2), new THREE.MeshBasicMaterial({map: panelTex})));
 const frame = new THREE.Mesh(new THREE.BoxGeometry(1.28, 1.28, 0.06), new THREE.MeshLambertMaterial({color: 0x222222}));
-frame.position.z = -0.04;
+frame.position.z = -0.06;
 panel.add(frame);
 panel.updateMatrixWorld(true);
 
