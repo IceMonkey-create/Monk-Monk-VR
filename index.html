@@ -442,3 +442,220 @@ function refreshInfo() {
   const txt = roomLabel + ' · ' + (remotes.size + 1) + ' Spieler';
   netEl.textContent = txt;
   codeInfo.textContent = txt + (panelMsg ? ' — ' + panelMsg : '');
+  drawPanel();
+}
+function typeKey(k) {
+  if (k === 'C') typed = ''; else if (k === '<') typed = typed.slice(0, -1); else if (typed.length < 8) typed += k;
+  panelMsg = ''; refreshInfo();
+}
+function joinCode(code) {
+  if (!/^\d{4,8}$/.test(code)) { panelMsg = 'Code: 4-8 Ziffern'; refreshInfo(); return false; }
+  typed = code; panelMsg = ''; joinPrivate(code); return true;
+}
+function newRoom() {
+  const c = String(Math.floor(100000 + Math.random() * 900000));
+  typed = c; codeIn.value = c; panelMsg = 'Gib den Code deinen Freunden'; joinPrivate(c);
+}
+function press(b) { b.flash = performance.now(); b.fn(); refreshInfo(); setTimeout(drawPanel, 260); }
+let lastPress = 0;
+function updateTerminal(now) { // VR: Tasten mit der Hand berühren
+  for (const h of hands) {
+    let over = null;
+    if (h.grip.visible) {
+      _w2.copy(h.grip.position).add(rig.position);
+      panel.worldToLocal(_w2);
+      if (_w2.z > -0.05 && _w2.z < 0.1 && Math.abs(_w2.x) < 0.6 && Math.abs(_w2.y) < 0.6) {
+        const u = (_w2.x + 0.6) / 1.2 * 512, v = (0.6 - _w2.y) / 1.2 * 512;
+        over = BTN.find(b => u >= b.x && u <= b.x + b.w && v >= b.y && v <= b.y + b.h) || null;
+      }
+    }
+    if (over && over !== h.over && now - lastPress > 250) { lastPress = now; press(over); }
+    h.over = over;
+  }
+}
+const _w2 = new THREE.Vector3();
+function nearTerminal() {
+  return Math.hypot(rig.position.x + camera.position.x - panel.position.x, rig.position.z + camera.position.z - panel.position.z) < 3.5;
+}
+function openCode() { // PC: Eingabefenster
+  codeOpen = true; hintEl.style.display = 'none';
+  document.exitPointerLock();
+  codeBox.style.display = 'block'; codeIn.value = typed; codeIn.focus(); refreshInfo();
+}
+function closeCode() { codeOpen = false; codeBox.style.display = 'none'; codeIn.blur(); lockMouse(); }
+codeIn.oninput = () => { codeIn.value = codeIn.value.replace(/\D/g, ''); };
+codeIn.onkeydown = e => { if (e.key === 'Enter') document.getElementById('cJoin').click(); };
+document.getElementById('cJoin').onclick = () => { if (joinCode(codeIn.value)) closeCode(); };
+document.getElementById('cNew').onclick = () => newRoom();
+document.getElementById('cPub').onclick = () => { joinPublic(); closeCode(); };
+document.getElementById('cClose').onclick = () => closeCode();
+
+// ---------- Multiplayer (WebRTC über Trystero, kein eigener Server nötig) ----------
+const APP_ID = 'monk-monk-vr-9f3a', MAX_PLAYERS = 8;
+const FURS = [0x2b2535, 0x5a3a22, 0x35506e, 0x6a2a2a, 0x2a5a3a, 0x5a2a6a, 0x7a6a2a, 0x2a6a6a];
+let net = null, room = null, sendState = null, joinToken = 0, joinedOnce = false, lastSend = 0;
+const remotes = new Map();
+const netLoad = import('https://cdn.jsdelivr.net/npm/trystero@0.21.5/+esm')
+  .then(m => { net = m; })
+  .catch(() => { roomLabel = 'Offline (Multiplayer nicht erreichbar)'; refreshInfo(); });
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const wrapAngle = a => Math.atan2(Math.sin(a), Math.cos(a));
+const nums = (a, n) => Array.isArray(a) && a.length === n && a.every(Number.isFinite) ? a.map(v => Math.max(-500, Math.min(500, v))) : null;
+const r3 = v => Math.round(v * 1000) / 1000;
+
+function furFor(id) { let h = 0; for (const ch of id) h = (h * 31 + ch.charCodeAt(0)) >>> 0; return FURS[h % FURS.length]; }
+function addRemote(id) {
+  let r = remotes.get(id);
+  if (r) return r;
+  const model = makeGorilla(furFor(id));
+  model.visible = false;
+  model.add(makeLabel('Monk ' + id.slice(0, 4)));
+  scene.add(model);
+  const V = () => new THREE.Vector3();
+  r = {model, got: false, t: performance.now(), head: V(), headT: V(), e: [0, 0, 0], eT: [0, 0, 0],
+       hl: V(), hlT: V(), hr: V(), hrT: V(), hasL: false, hasR: false};
+  remotes.set(id, r);
+  refreshInfo();
+  return r;
+}
+function removeRemote(id) {
+  const r = remotes.get(id);
+  if (!r) return;
+  scene.remove(r.model);
+  remotes.delete(id);
+  refreshInfo();
+}
+function onRemoteState(id, d) {
+  if (!d) return;
+  const h = nums(d.h, 6);
+  if (!h) return;
+  const r = remotes.get(id) || addRemote(id);
+  const l = nums(d.l, 3), rr = nums(d.r, 3);
+  r.headT.set(h[0], h[1], h[2]); r.eT = [h[3], h[4], h[5]];
+  r.hasL = !!l; r.hasR = !!rr;
+  if (l) r.hlT.set(l[0], l[1], l[2]);
+  if (rr) r.hrT.set(rr[0], rr[1], rr[2]);
+  r.t = performance.now();
+  if (!r.got) {
+    r.got = true;
+    r.head.copy(r.headT); r.e = r.eT.slice(); r.hl.copy(r.hlT); r.hr.copy(r.hrT);
+    r.model.visible = true;
+  }
+}
+function updateRemotes(dt, now) {
+  const k = 1 - Math.exp(-dt * 16);
+  for (const [id, r] of remotes) {
+    if (r.got && now - r.t > 10000) { removeRemote(id); continue; }
+    if (!r.got) continue;
+    r.head.lerp(r.headT, k); r.hl.lerp(r.hlT, k); r.hr.lerp(r.hrT, k);
+    r.e[0] += (r.eT[0] - r.e[0]) * k;
+    r.e[1] += wrapAngle(r.eT[1] - r.e[1]) * k;
+    r.e[2] += (r.eT[2] - r.e[2]) * k;
+    applyPose(r.model, r.head, r.e[0], r.e[1], r.e[2], 0, r.hasL ? r.hl : null, r.hasR ? r.hr : null);
+  }
+}
+function sendPose(now) { // ca. 16x pro Sekunde an alle im Raum
+  if (!sendState || remotes.size === 0 || now - lastSend < 60) return;
+  lastSend = now;
+  _hd.copy(camera.position).add(rig.position);
+  const msg = {h: [r3(_hd.x), r3(_hd.y), r3(_hd.z), r3(eul.x), r3(eul.y), r3(eul.z)], l: 0, r: 0};
+  for (const hd of hands) {
+    if (!hd.grip.visible) continue;
+    _w2.copy(hd.grip.position).add(rig.position);
+    msg[hd.side < 0 ? 'l' : 'r'] = [r3(_w2.x), r3(_w2.y), r3(_w2.z)];
+  }
+  sendState(msg).catch(() => {});
+}
+function leaveRoom() {
+  if (room) { try { room.leave(); } catch (e) { /* ignorieren */ } }
+  room = null; sendState = null;
+  for (const r of remotes.values()) scene.remove(r.model);
+  remotes.clear();
+}
+function enterRoom(name, label) {
+  leaveRoom();
+  room = net.joinRoom({appId: APP_ID}, name);
+  const [send, get] = room.makeAction('pose');
+  sendState = send;
+  get((d, id) => onRemoteState(id, d));
+  room.onPeerJoin(id => addRemote(id));
+  room.onPeerLeave(id => removeRemote(id));
+  roomLabel = label;
+  refreshInfo();
+}
+async function joinPublic() { // erste öffentliche Lobby mit freiem Platz
+  await netLoad;
+  if (!net) return;
+  const token = ++joinToken;
+  for (let n = 1; n <= 30; n++) {
+    enterRoom('pub-' + n, 'Öffentlich ' + n);
+    await sleep(3500);                       // kurz warten, bis andere Spieler gefunden sind
+    if (token !== joinToken) return;         // inzwischen woanders beigetreten
+    if (remotes.size < MAX_PLAYERS - 1) return;
+  }
+}
+async function joinPrivate(code) {
+  await netLoad;
+  if (!net) return;
+  joinToken++;
+  enterRoom('priv-' + code, 'Privat ' + code);
+}
+function autoJoin() { if (!joinedOnce) { joinedOnce = true; joinPublic(); } }
+drawPanel();
+
+// ---------- Start ----------
+const btn = document.getElementById('enter'), pcBtn = document.getElementById('pc');
+const msg = document.getElementById('msg'), ui = document.getElementById('ui');
+pcBtn.onclick = () => { desktop = true; ui.style.display = 'none'; lockMouse(); autoJoin(); };
+renderer.domElement.addEventListener('click', () => { if (desktop && !codeOpen && !document.pointerLockElement && !lockFailed) lockMouse(); });
+document.addEventListener('pointerlockchange', () => {
+  tipEl.style.display = 'none';
+  if (desktop && !codeOpen && !document.pointerLockElement && !renderer.xr.isPresenting) {
+    ui.style.display = 'block';
+    pcBtn.textContent = 'Weiter spielen';
+  }
+});
+const withTimeout = (p, ms) => Promise.race([p, new Promise(r => setTimeout(() => r(false), ms))]);
+async function checkVR() { // darf nie ewig dauern: nach 2 s gilt VR als nicht verfügbar
+  let ok = false;
+  try { ok = !!navigator.xr && await withTimeout(navigator.xr.isSessionSupported('immersive-vr'), 2000); } catch (e) { ok = false; }
+  btn.disabled = !ok;
+  btn.textContent = ok ? 'In VR starten' : 'VR nicht verfügbar';
+  msg.textContent = ok ? '' : 'Für VR öffne die Seite im Browser deines Headsets über https oder localhost. Am PC kannst du direkt spielen.';
+}
+btn.onclick = async () => {
+  try {
+    const session = await navigator.xr.requestSession('immersive-vr', {optionalFeatures: ['local-floor']});
+    session.addEventListener('end', () => { ui.style.display = 'block'; });
+    await renderer.xr.setSession(session);
+    desktop = false;
+    ui.style.display = 'none';
+    autoJoin();
+  } catch (err) {
+    msg.textContent = 'VR konnte nicht gestartet werden: ' + err.message;
+  }
+};
+checkVR();
+if (navigator.xr && navigator.xr.addEventListener) navigator.xr.addEventListener('devicechange', checkVR); // Headset später angeschlossen
+
+let last = performance.now();
+renderer.setAnimationLoop(() => {
+  const now = performance.now(), dt = (now - last) / 1000;
+  last = now;
+  if (renderer.xr.isPresenting) update(dt);
+  else if (desktop) updateDesktop(dt);
+  updateModel();
+  updateTerminal(now);
+  updateRemotes(Math.min(dt, 0.1), now);
+  sendPose(now);
+  if (desktop) hintEl.style.display = (!codeOpen && nearTerminal()) ? 'block' : 'none';
+  renderer.render(scene, camera);
+});
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+</script>
+</body>
+</html>
