@@ -49,79 +49,70 @@ const renderer = new THREE.WebGLRenderer({antialias:true});
 renderer.setPixelRatio(window.devicePixelRatio);
 renderer.setSize(innerWidth, innerHeight);
 renderer.xr.enabled = true;
+renderer.outputEncoding = THREE.sRGBEncoding;          // realistischere Farben
+renderer.shadowMap.enabled = true;                     // Schatten
+renderer.shadowMap.type = THREE.PCFShadowMap;
+const lin = c => new THREE.Color(c).convertSRGBToLinear(); // sRGB-Farbe -> lineare Farbe fürs Rendering
 document.body.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(0x87ceeb);
-scene.fog = new THREE.Fog(0x87ceeb, 30, 90);
-scene.add(new THREE.HemisphereLight(0xffffff, 0x556655, 0.9));
-const sun = new THREE.DirectionalLight(0xffffff, 0.6);
-sun.position.set(10, 20, 5);
-scene.add(sun);
+const HAZE = 0xbcd8ee;                                 // Horizont- und Nebelfarbe
+scene.background = lin(HAZE);
+scene.fog = new THREE.Fog(lin(HAZE), 35, 115);
 
-// ---------- Map: Spawn-Hub -> Tunnel -> Forest ----------
-const solids = []; // AABBs (Kollision)
-function addSolid(x, y, z, w, h, d) {
-  solids.push(new THREE.Box3(new THREE.Vector3(x-w/2, y-h/2, z-d/2), new THREE.Vector3(x+w/2, y+h/2, z+d/2)));
+// ---------- Licht & Schatten ----------
+scene.add(new THREE.HemisphereLight(lin(0xcfe6ff), lin(0x5f6e4f), 0.95));
+const sun = new THREE.DirectionalLight(lin(0xfff1da), 1.5);
+const SHADOW_R = 28;                                   // Schatten gibt es im Umkreis von 28 m um den Spieler
+sun.castShadow = true;
+Object.assign(sun.shadow.camera, {left: -SHADOW_R, right: SHADOW_R, top: SHADOW_R, bottom: -SHADOW_R, near: 1, far: 140});
+sun.shadow.camera.updateProjectionMatrix();
+sun.shadow.mapSize.set(2048, 2048);
+sun.shadow.bias = -0.0004;
+sun.shadow.normalBias = 0.04;
+scene.add(sun, sun.target);
+function setShadowRes(n) { // in VR kleinere Schattenkarte (schneller)
+  sun.shadow.mapSize.set(n, n);
+  if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; }
 }
-function addBox(x, y, z, w, h, d, color) { // sichtbar + solide
-  const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), new THREE.MeshLambertMaterial({color}));
-  mesh.position.set(x, y, z);
-  scene.add(mesh);
-  addSolid(x, y, z, w, h, d);
+const sunDir = new THREE.Vector3(0.35, 0.8, 0.25).normalize();
+const lsRight = new THREE.Vector3(0, 1, 0).cross(sunDir).normalize();
+const lsUp = new THREE.Vector3().crossVectors(sunDir, lsRight).normalize();
+const _sc = new THREE.Vector3();
+function updateSun() { // Sonne folgt dem Spieler, in Schattenkarten-Pixeln gerastet (kein Flimmern)
+  _sc.copy(camera.position).add(rig.position);
+  const texel = (2 * SHADOW_R) / sun.shadow.mapSize.x;
+  const a = Math.round(_sc.dot(lsRight) / texel) * texel, b = Math.round(_sc.dot(lsUp) / texel) * texel, c = _sc.dot(sunDir);
+  sun.target.position.set(0, 0, 0).addScaledVector(lsRight, a).addScaledVector(lsUp, b).addScaledVector(sunDir, c);
+  sun.position.copy(sun.target.position).addScaledVector(sunDir, 70);
+  sun.target.updateMatrixWorld();
 }
-function makeSign(text, w, h, x, y, z, ry) {
-  const c = document.createElement('canvas'); c.width = 512; c.height = 128;
+
+// ---------- Himmel (Farbverlauf + Wolken) ----------
+function makeSky() {
+  const c = document.createElement('canvas'); c.width = 1024; c.height = 512;
   const g = c.getContext('2d');
-  g.fillStyle = '#1f4d1f'; g.fillRect(0, 0, 512, 128);
-  g.strokeStyle = '#fff'; g.lineWidth = 6; g.strokeRect(6, 6, 500, 116);
-  g.fillStyle = '#fff'; g.font = 'bold 70px system-ui, sans-serif'; g.textAlign = 'center'; g.fillText(text, 256, 90);
-  const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({map: new THREE.CanvasTexture(c)}));
-  m.position.set(x, y, z); m.rotation.y = ry;
-  scene.add(m);
+  const grad = g.createLinearGradient(0, 0, 0, 512);
+  grad.addColorStop(0, '#2f6fc4'); grad.addColorStop(0.28, '#6fa8e0'); grad.addColorStop(0.5, '#bcd8ee'); grad.addColorStop(1, '#bcd8ee');
+  g.fillStyle = grad; g.fillRect(0, 0, 1024, 512);
+  const r = rng(99);
+  for (let i = 0; i < 50; i++) { // weiche Wolken (auch über den Rand, damit der Himmel nahtlos ist)
+    const x = r() * 1024, y = 60 + r() * 150, w = 50 + r() * 120, h = w * (0.25 + r() * 0.2);
+    for (const ox of [-1024, 0, 1024]) {
+      g.save(); g.translate(x + ox, y); g.scale(1, h / w);
+      const rg = g.createRadialGradient(0, 0, 0, 0, 0, w);
+      rg.addColorStop(0, 'rgba(255,255,255,0.55)'); rg.addColorStop(1, 'rgba(255,255,255,0)');
+      g.fillStyle = rg; g.beginPath(); g.arc(0, 0, w, 0, Math.PI * 2); g.fill(); g.restore();
+    }
+  }
+  const tex = new THREE.CanvasTexture(c); tex.encoding = THREE.sRGBEncoding;
+  const sky = new THREE.Mesh(new THREE.SphereGeometry(150, 32, 16), new THREE.MeshBasicMaterial({map: tex, side: THREE.BackSide, fog: false, depthWrite: false}));
+  sky.renderOrder = -1; sky.frustumCulled = false;
+  return sky;
 }
-const STONE = 0x9a968f, DARKSTONE = 0x6f6c66, CRATE = 0xb08a50, WALL = 0x5a5a52;
 
-// Spawn-Hub (15 x 15 m, geschlossene Halle mit Dach): Computer für die Lobbys steht an der Ostwand (Schreibtisch weiter unten)
-const HUB_H = 7;                               // Höhe der Spawn-Halle bis zum Dach (vorher 5 m)
-const hy = HUB_H / 2;
-addBox(0, -0.5, 0, 15, 1, 15, 0x8f897d);       // Boden
-addBox(0, hy, 7.5, 16, HUB_H, 1, STONE);       // Südwand
-addBox(-7.5, hy, 0, 1, HUB_H, 14, STONE);      // Westwand
-addBox(7.5, hy, 0, 1, HUB_H, 14, STONE);       // Ostwand
-addBox(-5, hy, -7.5, 6, HUB_H, 1, STONE);      // Nordwand links vom Tunneleingang
-addBox(5, hy, -7.5, 6, HUB_H, 1, STONE);       // Nordwand rechts vom Tunneleingang
-addBox(0, 3.5 + (HUB_H - 3.5) / 2, -7.5, 4, HUB_H - 3.5, 1, STONE);  // über dem Tunneleingang bis zum Dach
-addSolid(0, HUB_H + 0.25, 0, 16, 0.5, 16);                             // Dach (geschlossene Halle)
-const roof = new THREE.Mesh(new THREE.BoxGeometry(16, 0.5, 16), new THREE.MeshBasicMaterial({color: 0x6e6c68})); // unbeleuchtet, damit die Decke nicht schwarz wirkt
-roof.position.set(0, HUB_H + 0.25, 0);
-scene.add(roof);
-for (const lx of [-3.5, 3.5]) for (const lz of [-2.5, 2.5]) { // Deckenlampen (nur Optik)
-  const lamp = new THREE.Mesh(new THREE.BoxGeometry(2.5, 0.08, 0.8), new THREE.MeshBasicMaterial({color: 0xfff4d0}));
-  lamp.position.set(lx, HUB_H - 0.06, lz);
-  scene.add(lamp);
-}
-makeSign('FOREST', 3.6, 1, 0, 4.8, -6.95, 0);
-addBox(-3, 0.3, 0, 1.2, 0.6, 1.2, CRATE);      // kleine Kletterhilfen
-addBox(-5.5, 1.5, -3, 1.2, 3, 1.2, DARKSTONE);
-addBox(4, 0.5, -3, 2.5, 1, 2.5, CRATE);
-
-// Tunnel zum Forest (4 m breit, 3,5 m hoch, 15 m lang)
-addBox(0, -0.5, -15.25, 6, 1, 15.5, 0x6b645a);
-addBox(-2.5, 1.75, -15.5, 1, 3.5, 15, DARKSTONE);
-addBox(2.5, 1.75, -15.5, 1, 3.5, 15, DARKSTONE);
-addBox(0, 3.75, -15.5, 6, 0.5, 15, DARKSTONE);
-
-// Forest (90 x 85 m): Waldboden, Begrenzung, Bäume, Felsen, Baumstämme, Baumhäuser, Hügel
-addBox(0, -0.5, -65.5, 90, 1, 85, 0x3f7a35);
-// Begrenzungswände: stoßen nur aneinander, überlappen sich nicht (sonst flackern die Flächen)
-addBox(-45.5, 4.5, -65.5, 1, 9, 87, WALL);     // West
-addBox(45.5, 4.5, -65.5, 1, 9, 87, WALL);      // Ost
-addBox(0, 4.5, -108.5, 90, 9, 1, WALL);        // Nord
-addBox(-24, 4.5, -22.5, 42, 9, 1, WALL);       // Süd links vom Tunnel (endet an der Tunnelwand)
-addBox(24, 4.5, -22.5, 42, 9, 1, WALL);        // Süd rechts vom Tunnel
-
-function rng(seed) { // feste Zufallszahlen, damit alle Spieler denselben Wald sehen
+// ---------- Texturen (alle selbst gezeichnet, keine Bilddateien nötig) ----------
+function rng(seed) { // feste Zufallszahlen: Texturen und Wald sehen für alle Spieler gleich aus
   return () => {
     seed = seed + 0x6D2B79F5 | 0;
     let t = Math.imul(seed ^ seed >>> 15, 1 | seed);
@@ -129,6 +120,160 @@ function rng(seed) { // feste Zufallszahlen, damit alle Spieler denselben Wald s
     return ((t ^ t >>> 14) >>> 0) / 4294967296;
   };
 }
+function makeNoise(seed) { // nahtlos kachelbares Wertrauschen
+  const r = rng(seed), G = 64, g = new Float32Array(G * G).map(() => r());
+  return (x, y, px, py = px) => {
+    const fx = x * px, fy = y * py, ix = Math.floor(fx), iy = Math.floor(fy), tx = fx - ix, ty = fy - iy;
+    const sx = tx * tx * (3 - 2 * tx), sy = ty * ty * (3 - 2 * ty);
+    const x0 = ix % px, x1 = (ix + 1) % px, y0 = iy % py, y1 = (iy + 1) % py;
+    const a = g[y0 * G + x0], b = g[y0 * G + x1], c = g[y1 * G + x0], d = g[y1 * G + x1];
+    return a + (b - a) * sx + (c - a) * sy + (a - b - c + d) * sx * sy;
+  };
+}
+const noise = makeNoise(7);
+const fbm = (x, y, oct = 4) => { let v = 0, a = 0.5, p = 4, s = 0; for (let i = 0; i < oct; i++) { v += a * noise(x, y, p); s += a; a *= 0.5; p *= 2; } return v / s; };
+const hash = (a, b) => { const q = Math.sin(a * 127.1 + b * 311.7) * 43758.5453; return q - Math.floor(q); };
+function paint(size, fn) { // Graustufen-Textur aus einer Funktion (u, v, x, y) -> 0..1
+  const c = document.createElement('canvas'); c.width = c.height = size;
+  const g = c.getContext('2d'), img = g.createImageData(size, size);
+  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+    const v = Math.max(0, Math.min(1, fn(x / size, y / size, x, y))) * 255, i = (y * size + x) * 4;
+    img.data[i] = img.data[i + 1] = img.data[i + 2] = v; img.data[i + 3] = 255;
+  }
+  g.putImageData(img, 0, 0);
+  return c;
+}
+const TEXGEN = {
+  tiles: () => paint(256, (u, v) => {                      // Fliesen (4 x 4)
+    const tu = u * 4, tv = v * 4, fu = tu % 1, fv = tv % 1;
+    return ((fu < 0.04 || fv < 0.04) ? 0.45 : 1) * (0.82 + 0.14 * hash(Math.floor(tu), Math.floor(tv))) * (0.94 + 0.1 * fbm(u, v, 4));
+  }),
+  stone: () => paint(256, (u, v) => {                      // Mauerwerk (versetzte Steinreihen)
+    const row = Math.floor(v * 4), uu = u * 2 + (row % 2) * 0.5, idx = ((Math.floor(uu) % 2) + 2) % 2;
+    const fu = uu - Math.floor(uu), fv = (v * 4) % 1;
+    if (fu < 0.03 || fv < 0.07) return 0.5;
+    return (0.78 + 0.2 * hash(idx, row)) * (0.9 + 0.18 * fbm(u, v, 5));
+  }),
+  rough: () => paint(256, (u, v) => 0.55 + 0.45 * fbm(u, v, 5)),   // rauer Fels
+  grass: () => {                                           // Gras: Flecken + feine Halme
+    const c = paint(256, (u, v) => 0.58 + 0.42 * fbm(u, v, 5));
+    const g = c.getContext('2d'), r = rng(11);
+    for (let i = 0; i < 900; i++) {
+      const x = r() * 256, y = r() * 256, l = 4 + r() * 8, a = -Math.PI / 2 + (r() - 0.5) * 0.8, s = (0.55 + r() * 0.5) * 255 | 0;
+      g.strokeStyle = `rgba(${s},${s},${s},0.55)`; g.lineWidth = 1;
+      g.beginPath(); g.moveTo(x, y); g.lineTo(x + Math.cos(a) * l, y + Math.sin(a) * l); g.stroke();
+    }
+    return c;
+  },
+  wood: () => paint(256, (u, v) => {                       // Holzbretter mit Maserung
+    const pv = v * 4, plank = Math.floor(pv), fv = pv % 1;
+    if (fv < 0.05) return 0.35;
+    const grain = 0.94 + 0.06 * Math.sin(fv * 14 + 4 * noise(u, plank / 4, 3, 4));
+    return (0.75 + 0.2 * hash(plank, 3)) * grain * (0.92 + 0.12 * noise(u, v, 4, 8));
+  }),
+  bark: () => paint(256, (u, v) => {                       // Rinde: senkrechte Furchen
+    const n = 0.6 * noise(u, v, 16, 3) + 0.4 * noise(u, v, 32, 6);
+    return noise(u, v, 24, 4) > 0.78 ? 0.35 : 0.4 + 0.6 * n;
+  }),
+  leaf: () => paint(256, (u, v) => (0.5 + 0.5 * fbm(u, v, 5)) * (0.9 + 0.2 * noise(u, v, 32, 32))),   // Blätter
+  concrete: () => paint(256, (u, v, x, y) => (0.82 + 0.18 * fbm(u, v, 5)) * (0.96 + 0.08 * hash(x, y)))  // Beton
+};
+const TILE = {tiles: 4, stone: 4, rough: 3, grass: 5, wood: 2, concrete: 6};   // Kachelgröße in Metern
+const texCache = {};
+function getTex(name, rx = 1, ry = 1) {
+  const key = name + '|' + rx + '|' + ry;
+  if (!texCache[key]) {
+    const src = texCache[name] || (texCache[name] = TEXGEN[name]());
+    const t = new THREE.CanvasTexture(src);
+    t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(rx, ry);
+    t.encoding = THREE.sRGBEncoding; t.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+    texCache[key] = t;
+  }
+  return texCache[key];
+}
+const matCache = {};
+function M(tex, color, glow = false) { // Material mit Textur, Farbe als Tönung; glow = leicht selbstleuchtend (Innenräume)
+  const key = tex + '|' + color + '|' + glow;
+  if (!matCache[key]) {
+    const o = {color: lin(color), specular: 0x000000, shininess: 0};
+    if (tex !== 'plain') { o.map = getTex(tex); o.bumpMap = o.map; o.bumpScale = 0.5; }
+    if (glow) o.emissive = lin(0x2e2b27);
+    matCache[key] = new THREE.MeshPhongMaterial(o);
+  }
+  return matCache[key];
+}
+
+// ---------- Map: Spawn-Hub -> Tunnel -> Forest ----------
+const solids = []; // AABBs (Kollision)
+function addSolid(x, y, z, w, h, d) {
+  solids.push(new THREE.Box3(new THREE.Vector3(x-w/2, y-h/2, z-d/2), new THREE.Vector3(x+w/2, y+h/2, z+d/2)));
+}
+function boxUV(geo, w, h, d, tile) { // Textur in Metern skalieren, damit sie auf großen Wänden nicht gestreckt wird
+  const uv = geo.attributes.uv, dims = [[d, h], [d, h], [w, d], [w, d], [w, h], [w, h]]; // +x, -x, +y, -y, +z, -z
+  for (let f = 0; f < 6; f++) for (let i = 0; i < 4; i++) {
+    const k = f * 4 + i;
+    uv.setXY(k, uv.getX(k) * dims[f][0] / tile, uv.getY(k) * dims[f][1] / tile);
+  }
+}
+function addBox(x, y, z, w, h, d, color, tex = 'plain', o = {}) { // sichtbar + solide
+  const geo = new THREE.BoxGeometry(w, h, d);
+  if (tex !== 'plain') boxUV(geo, w, h, d, TILE[tex]);
+  const mesh = new THREE.Mesh(geo, M(tex, color, o.glow));
+  mesh.position.set(x, y, z);
+  mesh.castShadow = o.cast !== false; mesh.receiveShadow = true;
+  scene.add(mesh);
+  addSolid(x, y, z, w, h, d);
+  return mesh;
+}
+function makeSign(text, w, h, x, y, z, ry) {
+  const c = document.createElement('canvas'); c.width = 512; c.height = 128;
+  const g = c.getContext('2d');
+  g.fillStyle = '#1f4d1f'; g.fillRect(0, 0, 512, 128);
+  g.strokeStyle = '#fff'; g.lineWidth = 6; g.strokeRect(6, 6, 500, 116);
+  g.fillStyle = '#fff'; g.font = 'bold 70px system-ui, sans-serif'; g.textAlign = 'center'; g.fillText(text, 256, 90);
+  const tex = new THREE.CanvasTexture(c); tex.encoding = THREE.sRGBEncoding;
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({map: tex}));
+  m.position.set(x, y, z); m.rotation.y = ry;
+  scene.add(m);
+}
+const STONE = 0xbab5ab, DARKSTONE = 0x8a867e, CRATE = 0xc9a06a, WALL = 0x77776c;
+
+// Spawn-Hub (15 x 15 m, geschlossene Halle mit Dach): Computer für die Lobbys steht an der Ostwand (Schreibtisch weiter unten)
+const HUB_H = 7;                               // Höhe der Spawn-Halle bis zum Dach
+const hy = HUB_H / 2;
+addBox(0, -0.5, 0, 15, 1, 15, 0xc2bcb0, 'tiles', {glow: true, cast: false});   // Boden
+addBox(0, hy, 7.5, 16, HUB_H, 1, STONE, 'stone', {glow: true});                 // Südwand
+addBox(-7.5, hy, 0, 1, HUB_H, 14, STONE, 'stone', {glow: true});                // Westwand
+addBox(7.5, hy, 0, 1, HUB_H, 14, STONE, 'stone', {glow: true});                 // Ostwand
+addBox(-5, hy, -7.5, 6, HUB_H, 1, STONE, 'stone', {glow: true});                // Nordwand links vom Tunneleingang
+addBox(5, hy, -7.5, 6, HUB_H, 1, STONE, 'stone', {glow: true});                 // Nordwand rechts vom Tunneleingang
+addBox(0, 3.5 + (HUB_H - 3.5) / 2, -7.5, 4, HUB_H - 3.5, 1, STONE, 'stone', {glow: true});  // über dem Tunneleingang bis zum Dach
+addBox(0, HUB_H + 0.25, 0, 16, 0.5, 16, 0x9a9894, 'concrete', {glow: true});    // Dach (geschlossene Halle)
+for (const lx of [-3.5, 3.5]) for (const lz of [-2.5, 2.5]) { // Deckenlampen (nur Optik)
+  const lamp = new THREE.Mesh(new THREE.BoxGeometry(2.5, 0.08, 0.8), new THREE.MeshBasicMaterial({color: lin(0xfff4d0)}));
+  lamp.position.set(lx, HUB_H - 0.06, lz);
+  scene.add(lamp);
+}
+makeSign('FOREST', 3.6, 1, 0, 4.8, -6.95, 0);
+addBox(-3, 0.3, 0, 1.2, 0.6, 1.2, CRATE, 'wood');      // kleine Kletterhilfen
+addBox(-5.5, 1.5, -3, 1.2, 3, 1.2, DARKSTONE, 'stone');
+addBox(4, 0.5, -3, 2.5, 1, 2.5, CRATE, 'wood');
+
+// Tunnel zum Forest (4 m breit, 3,5 m hoch, 15 m lang)
+addBox(0, -0.5, -15.25, 6, 1, 15.5, 0x8a8174, 'rough', {glow: true, cast: false});
+addBox(-2.5, 1.75, -15.5, 1, 3.5, 15, 0x85817a, 'stone', {glow: true});
+addBox(2.5, 1.75, -15.5, 1, 3.5, 15, 0x85817a, 'stone', {glow: true});
+addBox(0, 3.75, -15.5, 6, 0.5, 15, 0x7b7872, 'rough', {glow: true});
+
+// Forest (90 x 85 m): Waldboden, Begrenzung, Bäume, Büsche, Felsen, Baumstämme, Baumhäuser, Hügel
+addBox(0, -0.5, -65.5, 90, 1, 85, 0x6aa855, 'grass', {cast: false});
+// Begrenzungswände: stoßen nur aneinander, überlappen sich nicht (sonst flackern die Flächen)
+addBox(-45.5, 4.5, -65.5, 1, 9, 87, WALL, 'rough');     // West
+addBox(45.5, 4.5, -65.5, 1, 9, 87, WALL, 'rough');      // Ost
+addBox(0, 4.5, -108.5, 90, 9, 1, WALL, 'rough');        // Nord
+addBox(-24, 4.5, -22.5, 42, 9, 1, WALL, 'rough');       // Süd links vom Tunnel (endet an der Tunnelwand)
+addBox(24, 4.5, -22.5, 42, 9, 1, WALL, 'rough');        // Süd rechts vom Tunnel
+
 const rand = rng(1337);
 const LEAF = [0x2f6b2a, 0x3a7d32, 0x276024, 0x4a8a3c];
 const trees = [];
@@ -139,9 +284,12 @@ for (let i = 0, tries = 0; i < 80 && tries < 4000; tries++) {
   trees.push({x, z, h: 5 + rand() * 4, col: LEAF[Math.floor(rand() * LEAF.length)]});
   i++;
 }
-const trunks = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.4, 0.5, 1, 7), new THREE.MeshLambertMaterial({color: 0x6b4a2b}), trees.length);
-const crowns1 = new THREE.InstancedMesh(new THREE.ConeGeometry(1, 1, 8), new THREE.MeshLambertMaterial({color: 0xffffff}), trees.length);
-const crowns2 = new THREE.InstancedMesh(new THREE.ConeGeometry(1, 1, 8), new THREE.MeshLambertMaterial({color: 0xffffff}), trees.length);
+const barkTex = getTex('bark', 3, 2), leafTex = getTex('leaf', 3, 2);
+const trunkMat = new THREE.MeshPhongMaterial({color: lin(0x9a7650), map: barkTex, bumpMap: barkTex, bumpScale: 0.5, specular: 0x000000, shininess: 0});
+const leafMat = new THREE.MeshPhongMaterial({color: 0xffffff, map: leafTex, bumpMap: leafTex, bumpScale: 0.4, specular: 0x000000, shininess: 0});
+const trunks = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.4, 0.5, 1, 8), trunkMat, trees.length);
+const crowns1 = new THREE.InstancedMesh(new THREE.ConeGeometry(1, 1, 8), leafMat, trees.length);
+const crowns2 = new THREE.InstancedMesh(new THREE.ConeGeometry(1, 1, 8), leafMat, trees.length);
 const dummy = new THREE.Object3D(), leafColor = new THREE.Color();
 function setInst(mesh, i, x, y, z, sx, sy, sz) {
   dummy.position.set(x, y, z); dummy.scale.set(sx, sy, sz); dummy.updateMatrix();
@@ -151,32 +299,41 @@ trees.forEach((t, i) => {
   setInst(trunks, i, t.x, t.h / 2, t.z, 1, t.h, 1);
   setInst(crowns1, i, t.x, t.h - 1.0, t.z, 2.4, 3.2, 2.4);
   setInst(crowns2, i, t.x, t.h + 1.0, t.z, 1.7, 2.8, 1.7);
-  leafColor.setHex(t.col); crowns1.setColorAt(i, leafColor); crowns2.setColorAt(i, leafColor);
+  leafColor.setHex(t.col).convertSRGBToLinear(); crowns1.setColorAt(i, leafColor); crowns2.setColorAt(i, leafColor);
   addSolid(t.x, t.h / 2, t.z, 0.9, t.h, 0.9);                       // Stamm
   addSolid(t.x, t.h - 1.0, t.z, 2.4, 2.4, 2.4);                     // Krone (zum Festhalten)
 });
-[trunks, crowns1, crowns2].forEach(m => { m.frustumCulled = false; scene.add(m); });
+[trunks, crowns1, crowns2].forEach(m => { m.frustumCulled = false; m.castShadow = m.receiveShadow = true; scene.add(m); });
 for (let i = 0; i < 12; i++) { // Felsen
   const sz = 1 + rand() * 1.6;
-  addBox(-40 + rand() * 80, sz * 0.4, -100 + rand() * 70, sz * 1.4, sz * 0.8, sz * 1.1, 0x7d7f80);
+  addBox(-40 + rand() * 80, sz * 0.4, -100 + rand() * 70, sz * 1.4, sz * 0.8, sz * 1.1, 0x9a9c9d, 'rough');
 }
 for (let i = 0; i < 8; i++) { // umgefallene Baumstämme
   const len = 3 + rand() * 2, alongX = rand() < 0.5;
-  addBox(-40 + rand() * 80, 0.3, -100 + rand() * 70, alongX ? len : 0.6, 0.6, alongX ? 0.6 : len, 0x7a5230);
+  addBox(-40 + rand() * 80, 0.3, -100 + rand() * 70, alongX ? len : 0.6, 0.6, alongX ? 0.6 : len, 0x9a6e44, 'wood');
 }
 [[-20, 4.5, -55], [18, 6, -75], [-8, 3.5, -90], [30, 5, -40]].forEach(([x, y, z]) => { // Baumhäuser
-  addBox(x, y, z, 5, 0.4, 5, 0x8a6a40);
-  addBox(x, y / 2, z, 0.8, y, 0.8, 0x6b4a2b);
+  addBox(x, y, z, 5, 0.4, 5, 0xb8935c, 'wood');
+  addBox(x, y / 2, z, 0.8, y, 0.8, 0x8f6a44, 'wood');
 });
-addBox(28, 0.75, -62, 10, 1.5, 10, 0x4a8a3c);   // Hügel
-addBox(28, 2.25, -62, 6, 1.5, 6, 0x4a8a3c);
-addBox(-30, 0.75, -85, 12, 1.5, 8, 0x4a8a3c);
+addBox(28, 0.75, -62, 10, 1.5, 10, 0x74b25c, 'grass');   // Hügel
+addBox(28, 2.25, -62, 6, 1.5, 6, 0x74b25c, 'grass');
+addBox(-30, 0.75, -85, 12, 1.5, 8, 0x74b25c, 'grass');
+const bushes = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 1), leafMat, 70); // Büsche (nur Deko, nicht solide)
+for (let i = 0; i < 70; i++) {
+  const x = -43 + rand() * 86, z = -106 + rand() * 80, sc = 0.6 + rand() * 0.9;
+  setInst(bushes, i, x, sc * 0.35, z, sc * 1.3, sc * 0.8, sc * 1.3);
+  leafColor.setHex(LEAF[Math.floor(rand() * LEAF.length)]).convertSRGBToLinear(); bushes.setColorAt(i, leafColor);
+}
+bushes.frustumCulled = false; bushes.castShadow = bushes.receiveShadow = true;
+scene.add(bushes);
 
 // ---------- Spieler ----------
 const rig = new THREE.Group();
 scene.add(rig);
 const START = new THREE.Vector3(0, 0, 4);   // Spawn im Hub, Blick Richtung Tunnel
 rig.position.copy(START);
+rig.add(makeSky());                          // Himmel bewegt sich mit dem Spieler
 
 const camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.1, 200);
 camera.rotation.order = 'YXZ';
@@ -207,14 +364,15 @@ const L1 = 0.34, L2 = 0.34; // Länge Oberarm / Unterarm
 const _up = new THREE.Vector3(0, 1, 0);
 const _d = new THREE.Vector3(), _e = new THREE.Vector3(), _p = new THREE.Vector3(), _h = new THREE.Vector3(), _g = new THREE.Vector3(), _t = new THREE.Vector3();
 const mats = {};
-const mat = c => mats[c] || (mats[c] = new THREE.MeshPhongMaterial({color: c, flatShading: true, shininess: 0}));
+const mat = c => mats[c] || (mats[c] = new THREE.MeshPhongMaterial({color: lin(c), flatShading: true, shininess: 0}));
 function blob(parent, c, r, x, y, z, sx = 1, sy = 1, sz = 1, seg = 7) {
   const m = new THREE.Mesh(new THREE.SphereGeometry(r, seg, Math.max(4, seg - 2)), mat(c));
-  m.position.set(x, y, z); m.scale.set(sx, sy, sz); parent.add(m);
+  m.position.set(x, y, z); m.scale.set(sx, sy, sz); m.castShadow = true; parent.add(m);
   return m;
 }
 function limb(parent, c, r) { // Zylinder mit Länge 1, wird in setLimb gestreckt
   const m = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.85, r, 1, 7), mat(c));
+  m.castShadow = true;
   parent.add(m);
   return m;
 }
@@ -308,7 +466,8 @@ function makeLabel(text) { // Namensschild über dem Kopf
   x.fillStyle = 'rgba(0,0,0,0.55)'; x.fillRect(0, 8, 256, 48);
   x.fillStyle = '#fff'; x.font = 'bold 30px system-ui, sans-serif'; x.textAlign = 'center';
   x.fillText(text, 128, 44);
-  const sp = new THREE.Sprite(new THREE.SpriteMaterial({map: new THREE.CanvasTexture(c), transparent: true}));
+  const tex = new THREE.CanvasTexture(c); tex.encoding = THREE.sRGBEncoding;
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial({map: tex, transparent: true}));
   sp.scale.set(0.5, 0.125, 1); sp.position.set(0, 0.95, 0);
   return sp;
 }
@@ -490,13 +649,14 @@ const panelCanvas = document.createElement('canvas');
 panelCanvas.width = panelCanvas.height = 512;
 const panelCtx = panelCanvas.getContext('2d');
 const panelTex = new THREE.CanvasTexture(panelCanvas);
-addBox(6.5, 0.375, 3, 0.8, 0.75, 1.8, 0x5a4a3a);                  // Schreibtisch
+panelTex.encoding = THREE.sRGBEncoding;
+addBox(6.5, 0.375, 3, 0.8, 0.75, 1.8, 0x9a7a58, 'wood');                  // Schreibtisch
 const panel = new THREE.Group();                                   // Bildschirm + Tastenfeld (schaut nach -X)
 panel.position.set(6.3, 1.35, 3);
 panel.rotation.y = -Math.PI / 2;
 scene.add(panel);
 panel.add(new THREE.Mesh(new THREE.PlaneGeometry(1.2, 1.2), new THREE.MeshBasicMaterial({map: panelTex})));
-const frame = new THREE.Mesh(new THREE.BoxGeometry(1.28, 1.28, 0.06), new THREE.MeshLambertMaterial({color: 0x222222}));
+const frame = new THREE.Mesh(new THREE.BoxGeometry(1.28, 1.28, 0.06), M('plain', 0x2a2a2e));
 frame.position.z = -0.06;
 panel.add(frame);
 panel.updateMatrixWorld(true);
@@ -714,7 +874,8 @@ async function checkVR() { // darf nie ewig dauern: nach 2 s gilt VR als nicht v
 btn.onclick = async () => {
   try {
     const session = await navigator.xr.requestSession('immersive-vr', {optionalFeatures: ['local-floor']});
-    session.addEventListener('end', () => { ui.style.display = 'block'; });
+    session.addEventListener('end', () => { ui.style.display = 'block'; setShadowRes(2048); });
+    setShadowRes(1024);                                  // in VR kleinere Schattenkarte
     await renderer.xr.setSession(session);
     desktop = false;
     ui.style.display = 'none';
@@ -737,6 +898,7 @@ renderer.setAnimationLoop(() => {
   updateRemotes(Math.min(dt, 0.1), now);
   sendPose(now);
   if (desktop) hintEl.style.display = (!codeOpen && nearTerminal()) ? 'block' : 'none';
+  updateSun();
   renderer.render(scene, camera);
 });
 addEventListener('resize', () => {
