@@ -331,7 +331,7 @@ scene.add(bushes);
 // ---------- Spieler ----------
 const rig = new THREE.Group();
 scene.add(rig);
-const START = new THREE.Vector3(0, 0, 4);   // Spawn im Hub, Blick Richtung Tunnel
+const START = new THREE.Vector3(0, 0.3, 4); // Spawn im Hub (30 cm über dem Boden, die Schwerkraft setzt dich ab), Blick Richtung Tunnel
 rig.position.copy(START);
 rig.add(makeSky());                          // Himmel bewegt sich mit dem Spieler
 
@@ -507,14 +507,14 @@ function hit(center, rad, out) {
   return found ? best : 0;
 }
 
-// Körper-Hitbox: Kugeln vom Kopf bis zum Boden. Der Boden ist der echte Boden des Headsets (local-floor),
+// Körper-Hitbox wie bei Gorilla Tag: Kugeln vom Kopf bis zum Boden. Der Boden ist der echte Boden des Headsets (local-floor),
 // dadurch stehst du bei jeder Körpergröße (auch im Sitzen) genau auf dem Boden und fällst nicht ins Leere.
 const BODY_R = 0.2, BODY_T = [0, 1 / 3, 2 / 3, 1], MAX_FALL = 30;
 const bodyPos = new THREE.Vector3(), bodyN = new THREE.Vector3();
-let grounded = false, vrFloor = 0, vrFrames = 0;   // vrFloor: Höhe des Bodens im Headset-Raum (normal 0)
+let grounded = false;
 function resolveBody() {
   grounded = false;
-  const top = camera.position.y, bot = vrFloor + BODY_R;
+  const top = camera.position.y, bot = BODY_R;   // unterste Kugel liegt auf dem Boden
   for (let it = 0; it < 3; it++) {
     let pushed = false;
     for (const t of BODY_T) {
@@ -543,7 +543,6 @@ function respawnCheck() {
 
 function update(dt) {
   dt = Math.min(dt, 0.05);
-  if (vrFrames < 10 && ++vrFrames === 10 && camera.position.y < 0.5) vrFloor = camera.position.y - 1.6; // Headset ohne Boden-Raum: Körpergröße 1,6 m annehmen
   move.set(0, 0, 0);
   let touching = false;
 
@@ -557,14 +556,11 @@ function update(dt) {
 
     world.copy(cur).add(rig.position);
     const pen = hit(world, R, normal);
-    if (pen > 0) {
-      // Hand drückt in die Fläche oder gleitet daran -> Körper bewegt sich entgegengesetzt
-      if (delta.dot(normal) <= 0.001) {
-        move.sub(delta);
-        touching = true;
-      }
-      // Hand aus der Fläche schieben (Körper weicht aus)
-      move.addScaledVector(normal, pen);
+    if (pen > 0 && delta.lengthSq() > 1e-8 && delta.dot(normal) <= 0.001) {
+      // aktiver Kontakt: Hand drückt in die Fläche oder gleitet daran -> Körper bewegt sich entgegengesetzt
+      move.sub(delta);
+      move.addScaledVector(normal, pen);   // Hand aus der Fläche schieben (Körper weicht aus)
+      touching = true;
     }
   }
 
@@ -883,9 +879,9 @@ async function checkVR() { // darf nie ewig dauern: nach 2 s gilt VR als nicht v
 btn.onclick = async () => {
   try {
     const session = await navigator.xr.requestSession('immersive-vr', {optionalFeatures: ['local-floor']});
-    session.addEventListener('end', () => { ui.style.display = 'block'; setShadowRes(2048); vrFloor = 0; });
+    session.addEventListener('end', () => { ui.style.display = 'block'; setShadowRes(2048); });
     setShadowRes(1024);                                  // in VR kleinere Schattenkarte
-    rig.position.copy(START); vel.set(0, 0, 0); vrFloor = 0; vrFrames = 0;   // am Spawn starten, Schwerkraft zieht dich auf den Boden
+    rig.position.copy(START); vel.set(0, 0, 0);          // am Spawn starten, Schwerkraft zieht dich auf den Boden
     await renderer.xr.setSession(session);
     desktop = false;
     ui.style.display = 'none';
