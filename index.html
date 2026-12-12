@@ -388,12 +388,15 @@ function poseArm(arm, target) {
   _h.subVectors(target, arm.S);
   let d = _h.length();
   if (d < 0.1) { _h.set(0, -1, 0); d = 0.1; } else _h.divideScalar(d);
-  d = Math.min(d, L1 + L2 - 0.01);
-  const a = (L1 * L1 - L2 * L2 + d * d) / (2 * d);
-  const h = Math.sqrt(Math.max(0, L1 * L1 - a * a));
-  _p.set(arm.side * 0.8, -0.2, 0.5);
-  _p.addScaledVector(_h, -_p.dot(_h)).normalize();
-  _e.copy(arm.S).addScaledVector(_h, a).addScaledVector(_p, h);   // Ellbogen
+  if (d >= L1 + L2 - 0.01) {                       // zu weit weg: Arm streckt sich bis zur echten Handposition
+    _e.copy(arm.S).addScaledVector(_h, d / 2);
+  } else {
+    const a = (L1 * L1 - L2 * L2 + d * d) / (2 * d);
+    const h = Math.sqrt(Math.max(0, L1 * L1 - a * a));
+    _p.set(arm.side * 0.8, -0.2, 0.5);
+    _p.addScaledVector(_h, -_p.dot(_h)).normalize();
+    _e.copy(arm.S).addScaledVector(_h, a).addScaledVector(_p, h);   // Ellbogen
+  }
   _g.copy(arm.S).addScaledVector(_h, d);                           // Hand
   setLimb(arm.upper, arm.S, _e);
   setLimb(arm.lower, _e, _g);
@@ -504,17 +507,18 @@ function hit(center, rad, out) {
   return found ? best : 0;
 }
 
-// Körper-Hitbox: Kugeln von Kopf bis Fuß (Boden = Kamerahöhe - 1,6 m)
-const BODY_R = 0.2, BODY_OFFSETS = [0, -0.45, -0.9, -1.4];
+// Körper-Hitbox: Kugeln vom Kopf bis zum Boden. Der Boden ist der echte Boden des Headsets (local-floor),
+// dadurch stehst du bei jeder Körpergröße (auch im Sitzen) genau auf dem Boden und fällst nicht ins Leere.
+const BODY_R = 0.2, BODY_T = [0, 1 / 3, 2 / 3, 1], MAX_FALL = 30;
 const bodyPos = new THREE.Vector3(), bodyN = new THREE.Vector3();
-let grounded = false;
+let grounded = false, vrFloor = 0, vrFrames = 0;   // vrFloor: Höhe des Bodens im Headset-Raum (normal 0)
 function resolveBody() {
   grounded = false;
+  const top = camera.position.y, bot = vrFloor + BODY_R;
   for (let it = 0; it < 3; it++) {
     let pushed = false;
-    for (const off of BODY_OFFSETS) {
-      bodyPos.copy(camera.position).add(rig.position);
-      bodyPos.y += off;
+    for (const t of BODY_T) {
+      bodyPos.set(camera.position.x + rig.position.x, rig.position.y + top + (bot - top) * t, camera.position.z + rig.position.z);
       const pen = hit(bodyPos, BODY_R, bodyN);
       if (pen > 0) {
         rig.position.addScaledVector(bodyN, pen);
@@ -527,6 +531,11 @@ function resolveBody() {
     if (!pushed) break;
   }
 }
+function integrate(dt) { // Bewegung in kleinen Teilschritten, damit man bei hoher Fallgeschwindigkeit nie durch den Boden fällt
+  if (vel.length() > MAX_FALL) vel.setLength(MAX_FALL);
+  const steps = Math.max(1, Math.ceil(vel.length() * dt / 0.15));
+  for (let i = 0; i < steps; i++) { rig.position.addScaledVector(vel, dt / steps); resolveBody(); }
+}
 
 function respawnCheck() {
   if (rig.position.y < -20) { rig.position.copy(START); vel.set(0, 0, 0); }
@@ -534,6 +543,7 @@ function respawnCheck() {
 
 function update(dt) {
   dt = Math.min(dt, 0.05);
+  if (vrFrames < 10 && ++vrFrames === 10 && camera.position.y < 0.5) vrFloor = camera.position.y - 1.6; // Headset ohne Boden-Raum: Körpergröße 1,6 m annehmen
   move.set(0, 0, 0);
   let touching = false;
 
@@ -563,6 +573,7 @@ function update(dt) {
     samples.push(move.clone().divideScalar(dt));
     if (samples.length > 6) samples.shift();
     vel.set(0, 0, 0);
+    resolveBody();
   } else {
     if (wasTouching && samples.length) {
       vel.set(0, 0, 0);
@@ -574,11 +585,10 @@ function update(dt) {
     vel.y -= GRAVITY * dt;
     vel.multiplyScalar(1 - 0.1 * dt);
     rig.position.add(move);
-    rig.position.addScaledVector(vel, dt);
+    integrate(dt);
   }
   wasTouching = touching;
 
-  resolveBody();
   if (grounded && !touching) { const f = Math.max(0, 1 - 8 * dt); vel.x *= f; vel.z *= f; }
   respawnCheck();
 }
@@ -621,8 +631,7 @@ function updateDesktop(dt) {
   vel.z += (tz - vel.z) * k;
   vel.y -= GRAVITY * dt;
   if (keys.Space && grounded && !codeOpen) vel.y = 5.5;
-  rig.position.addScaledVector(vel, dt);
-  resolveBody();
+  integrate(dt);
   respawnCheck();
 }
 let lockFailed = false;
@@ -874,8 +883,9 @@ async function checkVR() { // darf nie ewig dauern: nach 2 s gilt VR als nicht v
 btn.onclick = async () => {
   try {
     const session = await navigator.xr.requestSession('immersive-vr', {optionalFeatures: ['local-floor']});
-    session.addEventListener('end', () => { ui.style.display = 'block'; setShadowRes(2048); });
+    session.addEventListener('end', () => { ui.style.display = 'block'; setShadowRes(2048); vrFloor = 0; });
     setShadowRes(1024);                                  // in VR kleinere Schattenkarte
+    rig.position.copy(START); vel.set(0, 0, 0); vrFloor = 0; vrFrames = 0;   // am Spawn starten, Schwerkraft zieht dich auf den Boden
     await renderer.xr.setSession(session);
     desktop = false;
     ui.style.display = 'none';
