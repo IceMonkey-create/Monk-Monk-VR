@@ -337,7 +337,7 @@ rig.add(makeSky());                          // Himmel bewegt sich mit dem Spiel
 
 const camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.1, 200);
 camera.rotation.order = 'YXZ';
-camera.position.set(0, 1.6, 0);
+camera.position.set(0, 1.0, 0);      // PC: Augenhöhe 1 m über dem Boden (VR: kommt vom Headset)
 rig.add(camera);
 
 const R = 0.08;                 // Hand-Radius (Kollision)
@@ -507,18 +507,20 @@ function hit(center, rad, out) {
   return found ? best : 0;
 }
 
-// Körper-Hitbox wie bei Gorilla Tag: Kugeln vom Kopf bis zum Boden. Der Boden ist der echte Boden des Headsets (local-floor),
-// dadurch stehst du bei jeder Körpergröße (auch im Sitzen) genau auf dem Boden und fällst nicht ins Leere.
+// Körper-Hitbox wie bei Gorilla Tag: kurz, sie hängt direkt unter dem Kopf. Der Boden im Spiel hat nichts mit dem
+// echten Boden zu tun: du fällst, bis dein Körper auf dem Spielboden landet. Dein Kopf bleibt dadurch immer ca. 0,75 m
+// über dem Spielboden (PC: 1 m), und deine Hände reichen mit hängenden Armen bis zum Boden, wie bei einem Gorilla.
 const BODY_R = 0.2, BODY_T = [0, 1 / 3, 2 / 3, 1], MAX_FALL = 30;
+const BODY_DROP_VR = 0.55, BODY_DROP_PC = 0.8;   // Abstand Kopf -> Mitte der untersten Körperkugel (plus Radius = Abstand zum Boden)
 const bodyPos = new THREE.Vector3(), bodyN = new THREE.Vector3();
 let grounded = false;
 function resolveBody() {
   grounded = false;
-  const top = camera.position.y, bot = BODY_R;   // unterste Kugel liegt auf dem Boden
+  const drop = renderer.xr.isPresenting ? BODY_DROP_VR : BODY_DROP_PC;
   for (let it = 0; it < 3; it++) {
     let pushed = false;
     for (const t of BODY_T) {
-      bodyPos.set(camera.position.x + rig.position.x, rig.position.y + top + (bot - top) * t, camera.position.z + rig.position.z);
+      bodyPos.set(camera.position.x + rig.position.x, rig.position.y + camera.position.y - drop * t, camera.position.z + rig.position.z);
       const pen = hit(bodyPos, BODY_R, bodyN);
       if (pen > 0) {
         rig.position.addScaledVector(bodyN, pen);
@@ -655,9 +657,9 @@ panelCanvas.width = panelCanvas.height = 512;
 const panelCtx = panelCanvas.getContext('2d');
 const panelTex = new THREE.CanvasTexture(panelCanvas);
 panelTex.encoding = THREE.sRGBEncoding;
-addBox(6.5, 0.375, 3, 0.8, 0.75, 1.8, 0x9a7a58, 'wood');                  // Schreibtisch
+addBox(6.5, 0.225, 3, 0.8, 0.45, 1.8, 0x9a7a58, 'wood');                  // niedriger Schreibtisch (Spieler sind klein wie Gorillas)
 const panel = new THREE.Group();                                   // Bildschirm + Tastenfeld (schaut nach -X)
-panel.position.set(6.3, 1.35, 3);
+panel.position.set(6.3, 1.05, 3);
 panel.rotation.y = -Math.PI / 2;
 scene.add(panel);
 panel.add(new THREE.Mesh(new THREE.PlaneGeometry(1.2, 1.2), new THREE.MeshBasicMaterial({map: panelTex})));
