@@ -44,6 +44,7 @@
   </div>
 </div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/objects/Reflector.js"></script>
 <script>
 const renderer = new THREE.WebGLRenderer({antialias:true});
 renderer.setPixelRatio(window.devicePixelRatio);
@@ -203,83 +204,60 @@ function M(tex, color, glow = false) { // Material mit Textur, Farbe als Tönung
   return matCache[key];
 }
 
-// ---------- Map: Spawn-Hub -> Tunnel -> Forest ----------
-const solids = []; // AABBs (Kollision)
+// ---------- Map: Forest mit dem Baumhaus-Spawn in der Mitte ----------
+const solids = []; // Kollisionsboxen (normal oder um die Z-Achse gedreht)
 function addSolid(x, y, z, w, h, d) {
   solids.push(new THREE.Box3(new THREE.Vector3(x-w/2, y-h/2, z-d/2), new THREE.Vector3(x+w/2, y+h/2, z+d/2)));
 }
-function boxUV(geo, w, h, d, tile) { // Textur in Metern skalieren, damit sie auf großen Wänden nicht gestreckt wird
+function addSolidRot(x, y, z, w, h, d, rz) { // gedrehte Box (Rutsche, Dach): Box um den Mittelpunkt + Drehwinkel
+  const b = new THREE.Box3(new THREE.Vector3(-w/2, -h/2, -d/2), new THREE.Vector3(w/2, h/2, d/2));
+  b.cx = x; b.cy = y; b.cz = z; b.rz = rz; b.cs = Math.cos(rz); b.sn = Math.sin(rz);
+  solids.push(b);
+  return b;
+}
+function boxUV(geo, w, h, d, tile) { // Textur in Metern skalieren, damit sie auf großen Flächen nicht gestreckt wird
   const uv = geo.attributes.uv, dims = [[d, h], [d, h], [w, d], [w, d], [w, h], [w, h]]; // +x, -x, +y, -y, +z, -z
   for (let f = 0; f < 6; f++) for (let i = 0; i < 4; i++) {
     const k = f * 4 + i;
     uv.setXY(k, uv.getX(k) * dims[f][0] / tile, uv.getY(k) * dims[f][1] / tile);
   }
 }
-function addBox(x, y, z, w, h, d, color, tex = 'plain', o = {}) { // sichtbar + solide
+function addBox(x, y, z, w, h, d, color, tex = 'plain', o = {}) { // sichtbar + solide; o.rz = Drehung, o.slide = Rutsche
   const geo = new THREE.BoxGeometry(w, h, d);
   if (tex !== 'plain') boxUV(geo, w, h, d, TILE[tex]);
   const mesh = new THREE.Mesh(geo, M(tex, color, o.glow));
   mesh.position.set(x, y, z);
   mesh.castShadow = o.cast !== false; mesh.receiveShadow = true;
+  if (o.rz) { mesh.rotation.z = o.rz; addSolidRot(x, y, z, w, h, d, o.rz).slide = !!o.slide; }
+  else addSolid(x, y, z, w, h, d);
   scene.add(mesh);
-  addSolid(x, y, z, w, h, d);
   return mesh;
 }
-function makeSign(text, w, h, x, y, z, ry) {
-  const c = document.createElement('canvas'); c.width = 512; c.height = 128;
-  const g = c.getContext('2d');
-  g.fillStyle = '#1f4d1f'; g.fillRect(0, 0, 512, 128);
-  g.strokeStyle = '#fff'; g.lineWidth = 6; g.strokeRect(6, 6, 500, 116);
-  g.fillStyle = '#fff'; g.font = 'bold 70px system-ui, sans-serif'; g.textAlign = 'center'; g.fillText(text, 256, 90);
-  const tex = new THREE.CanvasTexture(c); tex.encoding = THREE.sRGBEncoding;
-  const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({map: tex}));
-  m.position.set(x, y, z); m.rotation.y = ry;
+function makeMirror(w, h, x, y, z) { // echter Spiegel (schaut nach +Z); ohne Reflector-Skript ein dunkles Glas
+  let m;
+  if (THREE.Reflector) m = new THREE.Reflector(new THREE.PlaneGeometry(w, h), {textureWidth: 512, textureHeight: Math.round(512 * h / w), color: 0xe4eaf0, clipBias: 0.003});
+  else m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({color: lin(0x3a4650)}));
+  m.position.set(x, y, z);
   scene.add(m);
+  return m;
 }
-const STONE = 0xbab5ab, DARKSTONE = 0x8a867e, CRATE = 0xc9a06a, WALL = 0x77776c;
+const WALL = 0x77776c, WOOD = 0xb8935c, DARKWOOD = 0x8f6a44;
+const PH = 6;                                  // Höhe der Baumhaus-Plattform (Oberkante)
 
-// Spawn-Hub (15 x 15 m, geschlossene Halle mit Dach): Computer für die Lobbys steht an der Ostwand (Schreibtisch weiter unten)
-const HUB_H = 7;                               // Höhe der Spawn-Halle bis zum Dach
-const hy = HUB_H / 2;
-addBox(0, -0.5, 0, 15, 1, 15, 0xc2bcb0, 'tiles', {glow: true, cast: false});   // Boden
-addBox(0, hy, 7.5, 16, HUB_H, 1, STONE, 'stone', {glow: true});                 // Südwand
-addBox(-7.5, hy, 0, 1, HUB_H, 14, STONE, 'stone', {glow: true});                // Westwand
-addBox(7.5, hy, 0, 1, HUB_H, 14, STONE, 'stone', {glow: true});                 // Ostwand
-addBox(-5, hy, -7.5, 6, HUB_H, 1, STONE, 'stone', {glow: true});                // Nordwand links vom Tunneleingang
-addBox(5, hy, -7.5, 6, HUB_H, 1, STONE, 'stone', {glow: true});                 // Nordwand rechts vom Tunneleingang
-addBox(0, 3.5 + (HUB_H - 3.5) / 2, -7.5, 4, HUB_H - 3.5, 1, STONE, 'stone', {glow: true});  // über dem Tunneleingang bis zum Dach
-addBox(0, HUB_H + 0.25, 0, 16, 0.5, 16, 0x9a9894, 'concrete', {glow: true});    // Dach (geschlossene Halle)
-for (const lx of [-3.5, 3.5]) for (const lz of [-2.5, 2.5]) { // Deckenlampen (nur Optik)
-  const lamp = new THREE.Mesh(new THREE.BoxGeometry(2.5, 0.08, 0.8), new THREE.MeshBasicMaterial({color: lin(0xfff4d0)}));
-  lamp.position.set(lx, HUB_H - 0.06, lz);
-  scene.add(lamp);
-}
-makeSign('FOREST', 3.6, 1, 0, 4.8, -6.95, 0);
-addBox(-3, 0.3, 0, 1.2, 0.6, 1.2, CRATE, 'wood');      // kleine Kletterhilfen
-addBox(-5.5, 1.5, -3, 1.2, 3, 1.2, DARKSTONE, 'stone');
-addBox(4, 0.5, -3, 2.5, 1, 2.5, CRATE, 'wood');
-
-// Tunnel zum Forest (4 m breit, 3,5 m hoch, 15 m lang)
-addBox(0, -0.5, -15.25, 6, 1, 15.5, 0x8a8174, 'rough', {glow: true, cast: false});
-addBox(-2.5, 1.75, -15.5, 1, 3.5, 15, 0x85817a, 'stone', {glow: true});
-addBox(2.5, 1.75, -15.5, 1, 3.5, 15, 0x85817a, 'stone', {glow: true});
-addBox(0, 3.75, -15.5, 6, 0.5, 15, 0x7b7872, 'rough', {glow: true});
-
-// Forest (90 x 85 m): Waldboden, Begrenzung, Bäume, Büsche, Felsen, Baumstämme, Baumhäuser, Hügel
-addBox(0, -0.5, -65.5, 90, 1, 85, 0x6aa855, 'grass', {cast: false});
-// Begrenzungswände: stoßen nur aneinander, überlappen sich nicht (sonst flackern die Flächen)
-addBox(-45.5, 4.5, -65.5, 1, 9, 87, WALL, 'rough');     // West
-addBox(45.5, 4.5, -65.5, 1, 9, 87, WALL, 'rough');      // Ost
-addBox(0, 4.5, -108.5, 90, 9, 1, WALL, 'rough');        // Nord
-addBox(-24, 4.5, -22.5, 42, 9, 1, WALL, 'rough');       // Süd links vom Tunnel (endet an der Tunnelwand)
-addBox(24, 4.5, -22.5, 42, 9, 1, WALL, 'rough');        // Süd rechts vom Tunnel
+// Waldboden (90 x 90 m) und Begrenzungswände: stoßen nur aneinander, überlappen sich nicht (sonst flackern die Flächen)
+addBox(0, -0.5, 0, 90, 1, 90, 0x6aa855, 'grass', {cast: false});
+addBox(-45.5, 4.5, 0, 1, 9, 92, WALL, 'rough');   // West
+addBox(45.5, 4.5, 0, 1, 9, 92, WALL, 'rough');    // Ost
+addBox(0, 4.5, -45.5, 90, 9, 1, WALL, 'rough');   // Nord
+addBox(0, 4.5, 45.5, 90, 9, 1, WALL, 'rough');    // Süd
 
 const rand = rng(1337);
 const LEAF = [0x2f6b2a, 0x3a7d32, 0x276024, 0x4a8a3c];
+const blocked = (x, z) => Math.hypot(x, z) < 11 || (Math.abs(z) < 6 && Math.abs(x) < 26);   // Platz um Baumhaus, Treppe (Ost) und Rutsche (West) frei lassen
+const spot = (lim) => { let x, z; do { x = (rand() * 2 - 1) * lim; z = (rand() * 2 - 1) * lim; } while (blocked(x, z)); return [x, z]; };
 const trees = [];
 for (let i = 0, tries = 0; i < 80 && tries < 4000; tries++) {
-  const x = -42 + rand() * 84, z = -104 + rand() * 78;
-  if (Math.abs(x) < 8 && z > -38) continue;                        // Bereich am Tunnelausgang frei lassen
+  const [x, z] = spot(42);
   if (trees.some(t => Math.hypot(t.x - x, t.z - z) < 5)) continue;
   trees.push({x, z, h: 5 + rand() * 4, col: LEAF[Math.floor(rand() * LEAF.length)]});
   i++;
@@ -305,33 +283,93 @@ trees.forEach((t, i) => {
 });
 [trunks, crowns1, crowns2].forEach(m => { m.frustumCulled = false; m.castShadow = m.receiveShadow = true; scene.add(m); });
 for (let i = 0; i < 12; i++) { // Felsen
-  const sz = 1 + rand() * 1.6;
-  addBox(-40 + rand() * 80, sz * 0.4, -100 + rand() * 70, sz * 1.4, sz * 0.8, sz * 1.1, 0x9a9c9d, 'rough');
+  const [x, z] = spot(40), sz = 1 + rand() * 1.6;
+  addBox(x, sz * 0.4, z, sz * 1.4, sz * 0.8, sz * 1.1, 0x9a9c9d, 'rough');
 }
 for (let i = 0; i < 8; i++) { // umgefallene Baumstämme
-  const len = 3 + rand() * 2, alongX = rand() < 0.5;
-  addBox(-40 + rand() * 80, 0.3, -100 + rand() * 70, alongX ? len : 0.6, 0.6, alongX ? 0.6 : len, 0x9a6e44, 'wood');
+  const [x, z] = spot(40), len = 3 + rand() * 2, alongX = rand() < 0.5;
+  addBox(x, 0.3, z, alongX ? len : 0.6, 0.6, alongX ? 0.6 : len, 0x9a6e44, 'wood');
 }
-[[-20, 4.5, -55], [18, 6, -75], [-8, 3.5, -90], [30, 5, -40]].forEach(([x, y, z]) => { // Baumhäuser
-  addBox(x, y, z, 5, 0.4, 5, 0xb8935c, 'wood');
-  addBox(x, y / 2, z, 0.8, y, 0.8, 0x8f6a44, 'wood');
+[[-28, 4.5, -24], [24, 6, -28], [-20, 3.5, 30], [30, 5, 20]].forEach(([x, y, z]) => { // kleine Plattformen im Wald
+  addBox(x, y, z, 5, 0.4, 5, WOOD, 'wood');
+  addBox(x, y / 2, z, 0.8, y, 0.8, DARKWOOD, 'wood');
 });
-addBox(28, 0.75, -62, 10, 1.5, 10, 0x74b25c, 'grass');   // Hügel
-addBox(28, 2.25, -62, 6, 1.5, 6, 0x74b25c, 'grass');
-addBox(-30, 0.75, -85, 12, 1.5, 8, 0x74b25c, 'grass');
+addBox(30, 0.75, -30, 10, 1.5, 10, 0x74b25c, 'grass');   // Hügel
+addBox(30, 2.25, -30, 6, 1.5, 6, 0x74b25c, 'grass');
+addBox(-32, 0.75, 28, 12, 1.5, 8, 0x74b25c, 'grass');
 const bushes = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 1), leafMat, 70); // Büsche (nur Deko, nicht solide)
 for (let i = 0; i < 70; i++) {
-  const x = -43 + rand() * 86, z = -106 + rand() * 80, sc = 0.6 + rand() * 0.9;
+  const [x, z] = spot(43), sc = 0.6 + rand() * 0.9;
   setInst(bushes, i, x, sc * 0.35, z, sc * 1.3, sc * 0.8, sc * 1.3);
   leafColor.setHex(LEAF[Math.floor(rand() * LEAF.length)]).convertSRGBToLinear(); bushes.setColorAt(i, leafColor);
 }
 bushes.frustumCulled = false; bushes.castShadow = bushes.receiveShadow = true;
 scene.add(bushes);
 
+// ----- Der große Baum in der Mitte (24 m, viel höher als alle anderen) -----
+const bigBark = getTex('bark', 5, 5);
+const bigTrunk = new THREE.Mesh(new THREE.CylinderGeometry(1.2, 1.75, 22, 14),
+  new THREE.MeshPhongMaterial({color: lin(0x9a7650), map: bigBark, bumpMap: bigBark, bumpScale: 0.5, specular: 0x000000, shininess: 0}));
+bigTrunk.position.set(0, 11, 0); bigTrunk.castShadow = bigTrunk.receiveShadow = true;
+scene.add(bigTrunk);
+addSolid(0, 11, 0, 3.1, 22, 3.1);
+const bigLeaf = new THREE.MeshPhongMaterial({color: lin(0x2f7a2e), map: leafTex, bumpMap: leafTex, bumpScale: 0.4, specular: 0x000000, shininess: 0});
+[[7, 7, 16], [5.2, 6, 20], [3.2, 5, 23.5]].forEach(([r, h, y]) => {
+  const c = new THREE.Mesh(new THREE.ConeGeometry(r, h, 12), bigLeaf);
+  c.position.set(0, y, 0); c.castShadow = c.receiveShadow = true; scene.add(c);
+});
+addSolid(0, 14.5, 0, 6, 3, 6); addSolid(0, 18.5, 0, 4.5, 2.5, 4.5);   // Krone zum Festhalten
+
+// ----- Baumhaus: Plattform, Geländer, Hütte mit Dach -----
+addBox(0, PH - 0.2, 0, 14, 0.4, 14, WOOD, 'wood', {glow: true, cast: false});          // Plattform
+for (const sx of [-1, 1]) for (const sz of [-1, 1]) addBox(sx * 6.5, 2.95, sz * 6.5, 0.6, 5.9, 0.6, DARKWOOD, 'wood');   // Stützpfosten
+addBox(0, PH + 0.5, -6.9, 14, 1, 0.15, DARKWOOD, 'wood');                              // Geländer Nord / Süd
+addBox(0, PH + 0.5, 6.9, 14, 1, 0.15, DARKWOOD, 'wood');
+for (const sx of [-1, 1]) {                                                            // Geländer Ost / West (Lücke für Treppe und Rutsche)
+  addBox(sx * 6.9, PH + 0.5, -4.1125, 0.15, 1, 5.425, DARKWOOD, 'wood');
+  addBox(sx * 6.9, PH + 0.5, 4.1125, 0.15, 1, 5.425, DARKWOOD, 'wood');
+}
+const WH = 3, CY = PH + WH / 2;                                                        // Hütte (Innenraum 7 x 7 m, Baum in der Mitte)
+addBox(0, CY, -3.75, 8, WH, 0.5, WOOD, 'wood', {glow: true});                          // Nordwand (mit Spiegel)
+addBox(0, CY, 3.75, 8, WH, 0.5, WOOD, 'wood', {glow: true});                           // Südwand (mit Computer)
+for (const sx of [-1, 1]) {                                                            // Ost- und Westwand mit Tür (2 m breit)
+  addBox(sx * 3.75, CY, -2.25, 0.5, WH, 2.5, WOOD, 'wood', {glow: true});
+  addBox(sx * 3.75, CY, 2.25, 0.5, WH, 2.5, WOOD, 'wood', {glow: true});
+  addBox(sx * 3.75, PH + 2.6, 0, 0.5, 0.8, 2, WOOD, 'wood', {glow: true});
+}
+const ROOF = 28 * Math.PI / 180;                                                       // Satteldach
+for (const sx of [-1, 1]) addBox(sx * 2.359, 10.333, 0, 5.3, 0.25, 9, DARKWOOD, 'wood', {rz: -sx * ROOF, glow: true});
+const gableShape = new THREE.Shape([new THREE.Vector2(-4.35, 0), new THREE.Vector2(4.35, 0), new THREE.Vector2(0, 2.4)]);
+for (const sz of [-1, 1]) {                                                            // Giebelwände (nur Optik)
+  const g = new THREE.Mesh(new THREE.ShapeGeometry(gableShape), M('wood', WOOD, true).clone());
+  g.material.side = THREE.DoubleSide;
+  g.position.set(0, PH + WH, sz * 3.75); g.castShadow = true; scene.add(g);
+}
+
+// ----- Treppe nach Osten (14 Stufen, auch zum Hochlaufen) mit Geländer -----
+const STAIRS = 14, RISE = PH / STAIRS, RUN = 9.5 / STAIRS;
+for (let i = 0; i < STAIRS; i++) {
+  const top = (i + 1) * RISE, xc = 16.5 - (i + 0.5) * RUN;
+  addBox(xc, top / 2, 0, RUN, top, 2.4, WOOD, 'wood');
+  for (const sz of [-1, 1]) addBox(xc, top + 0.4, sz * 1.25, RUN, 0.8, 0.1, DARKWOOD, 'wood');
+}
+
+// ----- Rutsche nach Westen: reibungsfrei, vom Baumhaus bis zum Boden -----
+const SL_ANG = Math.atan2(6, 15), SL_LEN = Math.hypot(15, 6);
+const slN = new THREE.Vector2(-Math.sin(SL_ANG), Math.cos(SL_ANG));                    // Normale der Rutschfläche (nach oben)
+addBox(-14.5 - slN.x * 0.15, 3 - slN.y * 0.15, 0, SL_LEN, 0.3, 2, 0xc9c2b4, 'concrete', {rz: SL_ANG, slide: true});
+for (const sz of [-1, 1]) addBox(-14.5 + slN.x * 0.4, 3 + slN.y * 0.4, sz * 1.075, SL_LEN, 0.5, 0.15, DARKWOOD, 'wood', {rz: SL_ANG});
+
+// ----- Spiegel an der Nordwand (echt: du siehst dich selbst) -----
+makeMirror(3.2, 2.2, 0, PH + 1.35, -3.48);
+addBox(0, PH + 2.5, -3.44, 3.5, 0.15, 0.1, DARKWOOD, 'wood');
+addBox(0, PH + 0.2, -3.44, 3.5, 0.15, 0.1, DARKWOOD, 'wood');
+for (const sx of [-1, 1]) addBox(sx * 1.675, PH + 1.35, -3.44, 0.15, 2.5, 0.1, DARKWOOD, 'wood');
+
 // ---------- Spieler ----------
 const rig = new THREE.Group();
 scene.add(rig);
-const START = new THREE.Vector3(0, 0.3, 4); // Spawn im Hub (30 cm über dem Boden, die Schwerkraft setzt dich ab), Blick Richtung Tunnel
+const START = new THREE.Vector3(0, PH + 0.3, -2.6); // Spawn im Baumhaus vor dem Spiegel (die Schwerkraft setzt dich ab), Blick nach Norden
 rig.position.copy(START);
 rig.add(makeSky());                          // Himmel bewegt sich mit dem Spieler
 
@@ -482,26 +520,38 @@ let samples = [], wasTouching = false;
 const tmp = new THREE.Vector3(), closest = new THREE.Vector3(), cur = new THREE.Vector3(), world = new THREE.Vector3();
 const delta = new THREE.Vector3(), normal = new THREE.Vector3(), move = new THREE.Vector3();
 
-// Kugel-gegen-Box: liefert Normale + Eindringtiefe oder 0
+// Kugel-gegen-Box: liefert Normale + Eindringtiefe oder 0 (hitSolid = getroffene Box)
+let hitSolid = null;
+const _lc = new THREE.Vector3();
 function hit(center, rad, out) {
   let best = 0, found = false;
+  hitSolid = null;
   for (const b of solids) {
-    closest.copy(center).clamp(b.min, b.max);
-    tmp.copy(center).sub(closest);
+    let c = center;
+    if (b.rz !== undefined) { // gedrehte Box: Kugelmitte in Box-Koordinaten umrechnen
+      const px = center.x - b.cx, py = center.y - b.cy;
+      c = _lc.set(px * b.cs + py * b.sn, -px * b.sn + py * b.cs, center.z - b.cz);
+    }
+    closest.copy(c).clamp(b.min, b.max);
+    tmp.copy(c).sub(closest);
     const d = tmp.length();
     if (d < rad) {
       let pen;
       if (d > 1e-6) { tmp.divideScalar(d); pen = rad - d; }
       else { // Mittelpunkt in der Box: kleinste Achse rauspushen
-        const dx = Math.min(center.x - b.min.x, b.max.x - center.x);
-        const dy = Math.min(center.y - b.min.y, b.max.y - center.y);
-        const dz = Math.min(center.z - b.min.z, b.max.z - center.z);
+        const dx = Math.min(c.x - b.min.x, b.max.x - c.x);
+        const dy = Math.min(c.y - b.min.y, b.max.y - c.y);
+        const dz = Math.min(c.z - b.min.z, b.max.z - c.z);
         tmp.set(0, 0, 0);
-        if (dy <= dx && dy <= dz) { tmp.y = (center.y - b.min.y < b.max.y - center.y) ? -1 : 1; pen = dy + rad; }
-        else if (dx <= dz) { tmp.x = (center.x - b.min.x < b.max.x - center.x) ? -1 : 1; pen = dx + rad; }
-        else { tmp.z = (center.z - b.min.z < b.max.z - center.z) ? -1 : 1; pen = dz + rad; }
+        if (dy <= dx && dy <= dz) { tmp.y = (c.y - b.min.y < b.max.y - c.y) ? -1 : 1; pen = dy + rad; }
+        else if (dx <= dz) { tmp.x = (c.x - b.min.x < b.max.x - c.x) ? -1 : 1; pen = dx + rad; }
+        else { tmp.z = (c.z - b.min.z < b.max.z - c.z) ? -1 : 1; pen = dz + rad; }
       }
-      if (pen > best) { best = pen; out.copy(tmp); found = true; }
+      if (pen > best) {
+        best = pen; found = true; hitSolid = b;
+        out.copy(tmp);
+        if (b.rz !== undefined) { const nx = out.x * b.cs - out.y * b.sn, ny = out.x * b.sn + out.y * b.cs; out.x = nx; out.y = ny; } // Normale zurückdrehen
+      }
     }
   }
   return found ? best : 0;
@@ -513,20 +563,25 @@ function hit(center, rad, out) {
 const BODY_R = 0.2, BODY_T = [0, 1 / 3, 2 / 3, 1], MAX_FALL = 30;
 const BODY_DROP_VR = 0.55, BODY_DROP_PC = 0.8;   // Abstand Kopf -> Mitte der untersten Körperkugel (plus Radius = Abstand zum Boden)
 const bodyPos = new THREE.Vector3(), bodyN = new THREE.Vector3();
-let grounded = false;
+let grounded = false, onSlide = false;
+const STEP_H = 0.45;   // Kanten bis 45 cm Höhe (Treppenstufen) steigst du beim Laufen automatisch hoch
 function resolveBody() {
-  grounded = false;
+  grounded = false; onSlide = false;
   const drop = renderer.xr.isPresenting ? BODY_DROP_VR : BODY_DROP_PC;
   for (let it = 0; it < 3; it++) {
     let pushed = false;
-    for (const t of BODY_T) {
-      bodyPos.set(camera.position.x + rig.position.x, rig.position.y + camera.position.y - drop * t, camera.position.z + rig.position.z);
+    for (let i = 0; i < BODY_T.length; i++) {
+      bodyPos.set(camera.position.x + rig.position.x, rig.position.y + camera.position.y - drop * BODY_T[i], camera.position.z + rig.position.z);
       const pen = hit(bodyPos, BODY_R, bodyN);
       if (pen > 0) {
+        if (i === BODY_T.length - 1 && Math.abs(bodyN.y) < 0.5 && hitSolid.rz === undefined) { // unterste Kugel stößt seitlich an eine niedrige Kante
+          const stepH = hitSolid.max.y - (bodyPos.y - BODY_R);
+          if (stepH > 0 && stepH <= STEP_H) { rig.position.y += stepH + 0.01; if (vel.y < 0) vel.y = 0; grounded = true; pushed = true; continue; }
+        }
         rig.position.addScaledVector(bodyN, pen);
         const d = vel.dot(bodyN);
         if (d < 0) vel.addScaledVector(bodyN, -d);
-        if (bodyN.y > 0.6) grounded = true;
+        if (bodyN.y > 0.6) { grounded = true; if (hitSolid.slide) onSlide = true; }
         pushed = true;
       }
     }
@@ -587,7 +642,7 @@ function update(dt) {
   }
   wasTouching = touching;
 
-  if (grounded && !touching) { const f = Math.max(0, 1 - 8 * dt); vel.x *= f; vel.z *= f; }
+  if (grounded && !onSlide && !touching) { const f = Math.max(0, 1 - 8 * dt); vel.x *= f; vel.z *= f; }   // Boden bremst, die Rutsche nicht
   respawnCheck();
 }
 
@@ -625,8 +680,7 @@ function updateDesktop(dt) {
   const len = Math.hypot(tx, tz);
   if (len > 0) { tx = tx / len * sp; tz = tz / len * sp; }
   const k = Math.min(1, 10 * dt);
-  vel.x += (tx - vel.x) * k;
-  vel.z += (tz - vel.z) * k;
+  if (!onSlide) { vel.x += (tx - vel.x) * k; vel.z += (tz - vel.z) * k; }   // auf der Rutsche rutschst du frei
   vel.y -= GRAVITY * dt;
   if (keys.Space && grounded && !codeOpen) vel.y = 5.5;
   integrate(dt);
@@ -647,7 +701,7 @@ function lockMouse() {
 }
 document.addEventListener('pointerlockerror', () => { lockFailed = true; if (desktop && !codeOpen) showTip(); });
 
-// ---------- Computer auf der Map (private Räume per Code) ----------
+// ---------- Computer im Baumhaus (private Räume per Code) ----------
 const netEl = document.getElementById('net'), hintEl = document.getElementById('hint'), tipEl = document.getElementById('tip');
 const codeBox = document.getElementById('codeBox'), codeIn = document.getElementById('codeIn'), codeInfo = document.getElementById('codeInfo');
 let typed = '', panelMsg = '', roomLabel = 'Nicht verbunden';
@@ -657,10 +711,10 @@ panelCanvas.width = panelCanvas.height = 512;
 const panelCtx = panelCanvas.getContext('2d');
 const panelTex = new THREE.CanvasTexture(panelCanvas);
 panelTex.encoding = THREE.sRGBEncoding;
-addBox(6.5, 0.225, 3, 0.8, 0.45, 1.8, 0x9a7a58, 'wood');                  // niedriger Schreibtisch (Spieler sind klein wie Gorillas)
-const panel = new THREE.Group();                                   // Bildschirm + Tastenfeld (schaut nach -X)
-panel.position.set(6.3, 1.05, 3);
-panel.rotation.y = -Math.PI / 2;
+addBox(0, PH + 0.225, 3.1, 1.8, 0.45, 0.8, 0x9a7a58, 'wood');             // niedriger Schreibtisch (Spieler sind klein wie Gorillas)
+const panel = new THREE.Group();                                   // Bildschirm + Tastenfeld an der Südwand (schaut nach Norden)
+panel.position.set(0, PH + 1.05, 3.0);
+panel.rotation.y = Math.PI;
 scene.add(panel);
 panel.add(new THREE.Mesh(new THREE.PlaneGeometry(1.2, 1.2), new THREE.MeshBasicMaterial({map: panelTex})));
 const frame = new THREE.Mesh(new THREE.BoxGeometry(1.28, 1.28, 0.06), M('plain', 0x2a2a2e));
