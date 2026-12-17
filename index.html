@@ -38,13 +38,13 @@
   <input id="codeIn" inputmode="numeric" maxlength="8" placeholder="Code (4–8 Ziffern)" autocomplete="off">
   <div>
     <button id="cJoin" class="btn">Beitreten</button>
-    <button id="cNew" class="btn">Neuer Raum</button>
     <button id="cPub" class="btn">Öffentlich</button>
     <button id="cClose" class="btn">Schließen</button>
   </div>
 </div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/objects/Reflector.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
 <script>
 const renderer = new THREE.WebGLRenderer({antialias:true});
 renderer.setPixelRatio(window.devicePixelRatio);
@@ -725,9 +725,8 @@ panel.updateMatrixWorld(true);
 function addBtn(label, x, y, w, h, color, fn) { BTN.push({label, x, y, w, h, color, fn, flash: 0}); }
 ['1','2','3','4','5','6','7','8','9','C','0','<'].forEach((d, i) =>
   addBtn(d, 20 + (i % 3) * 110, 190 + Math.floor(i / 3) * 78, 100, 68, d === 'C' ? '#b33' : d === '<' ? '#b73' : '#445', () => typeKey(d)));
-addBtn('BEITRETEN', 360, 190, 132, 68, '#2a8a3a', () => joinCode(typed));
-addBtn('NEUER RAUM', 360, 268, 132, 68, '#2a64b0', () => newRoom());
-addBtn('ÖFFENTLICH', 360, 346, 132, 68, '#c07a20', () => joinPublic());
+addBtn('BEITRETEN', 360, 190, 132, 146, '#2a8a3a', () => joinCode(typed));
+addBtn('ÖFFENTLICH', 360, 346, 132, 146, '#c07a20', () => joinPublic());
 
 function drawPanel() {
   const c = panelCtx, now = performance.now();
@@ -761,10 +760,6 @@ function joinCode(code) {
   if (!/^\d{4,8}$/.test(code)) { panelMsg = 'Code: 4-8 Ziffern'; refreshInfo(); return false; }
   typed = code; panelMsg = ''; joinPrivate(code); return true;
 }
-function newRoom() {
-  const c = String(Math.floor(100000 + Math.random() * 900000));
-  typed = c; codeIn.value = c; panelMsg = 'Gib den Code deinen Freunden'; joinPrivate(c);
-}
 function press(b) { b.flash = performance.now(); b.fn(); refreshInfo(); setTimeout(drawPanel, 260); }
 let lastPress = 0;
 function updateTerminal(now) { // VR: Tasten mit der Hand berühren
@@ -795,30 +790,34 @@ function closeCode() { codeOpen = false; codeBox.style.display = 'none'; codeIn.
 codeIn.oninput = () => { codeIn.value = codeIn.value.replace(/\D/g, ''); };
 codeIn.onkeydown = e => { if (e.key === 'Enter') document.getElementById('cJoin').click(); };
 document.getElementById('cJoin').onclick = () => { if (joinCode(codeIn.value)) closeCode(); };
-document.getElementById('cNew').onclick = () => newRoom();
 document.getElementById('cPub').onclick = () => { joinPublic(); closeCode(); };
 document.getElementById('cClose').onclick = () => closeCode();
 
-// ---------- Multiplayer (WebRTC über Trystero, kein eigener Server nötig) ----------
-const APP_ID = 'monk-monk-vr-9f3a', MAX_PLAYERS = 8;
+// ---------- Multiplayer (WebRTC über PeerJS) ----------
+// Der erste Spieler eines Raums wird automatisch Gastgeber (er registriert die Raum-ID), alle anderen verbinden sich mit ihm.
+// Der Gastgeber leitet die Positionen an alle weiter. Geht er raus, wird einer der anderen neuer Gastgeber.
+const MAX_PLAYERS = window.MAX_PLAYERS_OVERRIDE || 10;   // höchstens 10 Spieler pro Lobby
+const PEER_OPTS = window.PEER_OPTIONS || {};             // Standard: kostenloser PeerJS-Cloud-Server
+const ROOM_PREFIX = 'monkmonk-v1-';
 const FURS = [0x2b2535, 0x5a3a22, 0x35506e, 0x6a2a2a, 0x2a5a3a, 0x5a2a6a, 0x7a6a2a, 0x2a6a6a];
-let net = null, room = null, sendState = null, joinToken = 0, joinedOnce = false, lastSend = 0;
+let peer = null, hostConn = null, isHost = false, myId = '', curRoom = '', curLabel = '';
+let netSession = 0, joinToken = 0, joinedOnce = false, lastSend = 0, hostJoined = false, lastHostMsg = 0;
+const HOST_TIMEOUT = 8000, CLIENT_TIMEOUT = 12000;      // so lange darf es still sein, bevor jemand als weg gilt
+const clients = new Map();                               // nur beim Gastgeber: Spieler-ID -> Verbindung
+const clientSeen = new Map();                            // nur beim Gastgeber: Spieler-ID -> Zeitpunkt der letzten Nachricht
 const remotes = new Map();
-const netLoad = import('https://cdn.jsdelivr.net/npm/trystero@0.21.5/+esm')
-  .then(m => { net = m; })
-  .catch(() => { roomLabel = 'Offline (Multiplayer nicht erreichbar)'; refreshInfo(); });
-const sleep = ms => new Promise(r => setTimeout(r, ms));
 const wrapAngle = a => Math.atan2(Math.sin(a), Math.cos(a));
 const nums = (a, n) => Array.isArray(a) && a.length === n && a.every(Number.isFinite) ? a.map(v => Math.max(-500, Math.min(500, v))) : null;
 const r3 = v => Math.round(v * 1000) / 1000;
 
-function furFor(id) { let h = 0; for (const ch of id) h = (h * 31 + ch.charCodeAt(0)) >>> 0; return FURS[h % FURS.length]; }
+function hashId(id) { let h = 0; for (const ch of id) h = (h * 31 + ch.charCodeAt(0)) >>> 0; return h; }
+const furFor = id => FURS[hashId(id) % FURS.length];
 function addRemote(id) {
   let r = remotes.get(id);
   if (r) return r;
   const model = makeGorilla(furFor(id));
   model.visible = false;
-  model.add(makeLabel('Monk ' + id.slice(0, 4)));
+  model.add(makeLabel('Monk ' + (1000 + hashId(id) % 9000)));
   scene.add(model);
   const V = () => new THREE.Vector3();
   r = {model, got: false, t: performance.now(), head: V(), headT: V(), e: [0, 0, 0], eT: [0, 0, 0],
@@ -835,7 +834,7 @@ function removeRemote(id) {
   refreshInfo();
 }
 function onRemoteState(id, d) {
-  if (!d) return;
+  if (!d || id === myId) return;
   const h = nums(d.h, 6);
   if (!h) return;
   const r = remotes.get(id) || addRemote(id);
@@ -863,9 +862,7 @@ function updateRemotes(dt, now) {
     applyPose(r.model, r.head, r.e[0], r.e[1], r.e[2], 0, r.hasL ? r.hl : null, r.hasR ? r.hr : null);
   }
 }
-function sendPose(now) { // ca. 16x pro Sekunde an alle im Raum
-  if (!sendState || remotes.size === 0 || now - lastSend < 60) return;
-  lastSend = now;
+function makePose() {
   _hd.copy(camera.position).add(rig.position);
   const msg = {h: [r3(_hd.x), r3(_hd.y), r3(_hd.z), r3(eul.x), r3(eul.y), r3(eul.z)], l: 0, r: 0};
   for (const hd of hands) {
@@ -873,43 +870,134 @@ function sendPose(now) { // ca. 16x pro Sekunde an alle im Raum
     _w2.copy(hd.grip.position).add(rig.position);
     msg[hd.side < 0 ? 'l' : 'r'] = [r3(_w2.x), r3(_w2.y), r3(_w2.z)];
   }
-  sendState(msg).catch(() => {});
+  return msg;
+}
+function sendPose(now) { // ca. 16x pro Sekunde
+  if (now - lastSend < 60) return;
+  if (isHost ? clients.size === 0 : !(hostConn && hostConn.open)) return;
+  lastSend = now;
+  try {
+    if (isHost) { const m = {t: 'p', id: myId, d: makePose()}; for (const c of clients.values()) c.send(m); }
+    else hostConn.send({t: 'p', d: makePose()});
+  } catch (e) { /* Verbindung gerade weg */ }
 }
 function leaveRoom() {
-  if (room) { try { room.leave(); } catch (e) { /* ignorieren */ } }
-  room = null; sendState = null;
+  netSession++;
+  try { if (peer) peer.destroy(); } catch (e) { /* ignorieren */ }
+  peer = null; hostConn = null; isHost = false; hostJoined = false; clients.clear(); clientSeen.clear();
   for (const r of remotes.values()) scene.remove(r.model);
   remotes.clear();
 }
+function becomeHost(p) {
+  isHost = true; myId = p.id; roomLabel = curLabel; refreshInfo();
+  p.on('disconnected', () => { try { p.reconnect(); } catch (e) { /* ignorieren */ } });   // Raum-ID beim Server behalten
+  p.on('connection', conn => {
+    conn.on('open', () => {
+      if (clients.size + 1 >= MAX_PLAYERS) { conn.send({t: 'full'}); setTimeout(() => conn.close(), 400); return; }   // Lobby voll
+      for (const c of clients.values()) c.send({t: 'j', id: conn.peer});          // den anderen Bescheid geben
+      conn.send({t: 'w', ids: [myId, ...clients.keys()]});                        // Neuen über alle Spieler informieren
+      clients.set(conn.peer, conn); clientSeen.set(conn.peer, performance.now());
+      addRemote(conn.peer);
+    });
+    conn.on('data', m => {
+      if (!m || m.t !== 'p' || clients.get(conn.peer) !== conn) return;
+      clientSeen.set(conn.peer, performance.now());
+      onRemoteState(conn.peer, m.d);
+      for (const [id, c] of clients) if (id !== conn.peer) { try { c.send({t: 'p', id: conn.peer, d: m.d}); } catch (e) { /* ignorieren */ } }
+    });
+    const gone = () => { if (clients.get(conn.peer) === conn) dropClient(conn.peer); };
+    conn.on('close', gone); conn.on('error', gone);
+  });
+}
+function dropClient(id) { // Gastgeber: Spieler entfernen und allen anderen Bescheid sagen
+  const c = clients.get(id);
+  if (!c) return;
+  clients.delete(id); clientSeen.delete(id); removeRemote(id);
+  for (const o of clients.values()) { try { o.send({t: 'l', id}); } catch (e) { /* ignorieren */ } }
+  try { c.close(); } catch (e) { /* ignorieren */ }
+}
+function netWatch(now) { // erkennt weggebrochene Verbindungen (z. B. Tab abrupt geschlossen)
+  if (!isHost && hostConn && hostJoined && now - lastHostMsg > HOST_TIMEOUT) { hostJoined = false; hostLost(); }
+  if (isHost) for (const [id] of clients) if (now - (clientSeen.get(id) || now) > CLIENT_TIMEOUT) dropClient(id);
+}
+function hostLost() { // Gastgeber weg: neu verbinden, einer von uns wird dann der neue Gastgeber
+  const name = curRoom, label = curLabel, session = netSession;
+  setTimeout(() => {
+    if (session !== netSession) return;
+    enterRoom(name, label).then(st => { if (st === 'full' && name.startsWith('pub-')) joinPublic(); });
+  }, 300 + Math.random() * 1200);
+}
+// Ergebnis: 'host' | 'client' | 'full' | 'error'
 function enterRoom(name, label) {
   leaveRoom();
-  room = net.joinRoom({appId: APP_ID}, name);
-  const [send, get] = room.makeAction('pose');
-  sendState = send;
-  get((d, id) => onRemoteState(id, d));
-  room.onPeerJoin(id => addRemote(id));
-  room.onPeerLeave(id => removeRemote(id));
-  roomLabel = label;
-  refreshInfo();
+  const session = netSession, hostId = ROOM_PREFIX + name;
+  curRoom = name; curLabel = label;
+  roomLabel = label + ' (verbinde …)'; refreshInfo();
+  return new Promise(resolve => {
+    let settled = false, attempts = 0;
+    const alive = () => session === netSession;
+    const done = st => { if (!settled) { settled = true; resolve(st); } };
+    const fail = () => { if (!alive()) return; leaveRoom(); roomLabel = 'Offline (Server nicht erreichbar)'; refreshInfo(); done('error'); };
+    if (typeof Peer === 'undefined') { fail(); return; }
+    setTimeout(() => { if (!settled && alive()) fail(); }, 12000);
+    const retry = () => {
+      if (!alive()) return;
+      if (++attempts > 5) { fail(); return; }
+      setTimeout(() => { if (alive()) tryHost(); }, 200 + Math.random() * 500);
+    };
+    const tryHost = () => {          // 1. Versuch: Gastgeber werden (die Raum-ID registrieren)
+      const p = new Peer(hostId, PEER_OPTS); peer = p;
+      p.on('open', () => { if (alive() && peer === p) { becomeHost(p); done('host'); } });
+      p.on('error', err => {
+        if (!alive() || peer !== p) return;
+        if (err.type === 'unavailable-id') { try { p.destroy(); } catch (e) { /* ignorieren */ } tryClient(); }   // es gibt schon einen Gastgeber
+        else if (!settled) fail();
+      });
+    };
+    const tryClient = () => {        // 2. Versuch: mit dem Gastgeber verbinden
+      const p = new Peer(undefined, PEER_OPTS); peer = p;
+      p.on('open', id => {
+        if (!alive() || peer !== p) return;
+        myId = id;
+        const conn = p.connect(hostId, {serialization: 'json'});
+        hostConn = conn;
+        let joined = false;
+        conn.on('data', m => {
+          if (!alive() || hostConn !== conn || !m) return;
+          lastHostMsg = performance.now();
+          if (m.t === 'full') { leaveRoom(); done('full'); }
+          else if (m.t === 'w') { joined = true; hostJoined = true; roomLabel = label; (m.ids || []).forEach(i => { if (i !== myId) addRemote(i); }); refreshInfo(); done('client'); }
+          else if (m.t === 'j') addRemote(m.id);
+          else if (m.t === 'l') removeRemote(m.id);
+          else if (m.t === 'p') onRemoteState(m.id, m.d);
+        });
+        conn.on('close', () => { if (alive() && hostConn === conn) { if (joined) hostLost(); else { try { p.destroy(); } catch (e) { /* ignorieren */ } retry(); } } });
+      });
+      p.on('error', err => {
+        if (!alive() || peer !== p) return;
+        if (err.type === 'peer-unavailable') { try { p.destroy(); } catch (e) { /* ignorieren */ } retry(); }   // Gastgeber ist weg: selbst versuchen
+        else if (!settled) fail();
+      });
+    };
+    tryHost();
+  });
 }
 async function joinPublic() { // erste öffentliche Lobby mit freiem Platz
-  await netLoad;
-  if (!net) return;
   const token = ++joinToken;
   for (let n = 1; n <= 30; n++) {
-    enterRoom('pub-' + n, 'Öffentlich ' + n);
-    await sleep(3500);                       // kurz warten, bis andere Spieler gefunden sind
-    if (token !== joinToken) return;         // inzwischen woanders beigetreten
-    if (remotes.size < MAX_PLAYERS - 1) return;
+    const st = await enterRoom('pub-' + n, 'Öffentlich ' + n);
+    if (token !== joinToken) return;
+    if (st !== 'full') return;          // 'full' -> nächste Lobby
   }
 }
 async function joinPrivate(code) {
-  await netLoad;
-  if (!net) return;
-  joinToken++;
-  enterRoom('priv-' + code, 'Privat ' + code);
+  const token = ++joinToken;
+  const st = await enterRoom('priv-' + code, 'Privat ' + code);
+  if (token !== joinToken) return;
+  if (st === 'full') { roomLabel = 'Nicht verbunden'; panelMsg = 'Raum voll (max. ' + MAX_PLAYERS + ')'; refreshInfo(); }
 }
 function autoJoin() { if (!joinedOnce) { joinedOnce = true; joinPublic(); } }
+setInterval(() => { const now = performance.now(); sendPose(now); netWatch(now); }, 50);
 drawPanel();
 
 // ---------- Start ----------
@@ -958,7 +1046,6 @@ renderer.setAnimationLoop(() => {
   updateModel();
   updateTerminal(now);
   updateRemotes(Math.min(dt, 0.1), now);
-  sendPose(now);
   if (desktop) hintEl.style.display = (!codeOpen && nearTerminal()) ? 'block' : 'none';
   updateSun();
   renderer.render(scene, camera);
